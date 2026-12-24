@@ -575,6 +575,39 @@ static void _handleFillOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* no
     node->style->fill.opacity = _toOpacity(value);
 }
 
+static Point _transformOrigin(const SvgParser* parser, const char* value)
+{
+    auto resolve = [&](const char* str, const char* edge, float size, SvgParserLengthType type) {
+        if (STR_AS(str, "center")) return size * 0.5f;
+        return STR_AS(str, edge) ? size : _toFloat(parser, str, type);
+    };
+
+    Point origin = {0.0f, 0.0f};
+    auto copy = duplicate(value);
+    char* save = nullptr;
+    const char* x = strtok_r(copy, " \t\r\n", &save);
+    const char* y = strtok_r(nullptr, " \t\r\n", &save);
+    if (x) {
+        if (!y) y = "center";
+        if (STR_AS(x, "top") || STR_AS(x, "bottom") || STR_AS(y, "left") || STR_AS(y, "right")) std::swap(x, y);
+        origin = {resolve(x, "right", parser->global.w, SvgParserLengthType::Horizontal), resolve(y, "bottom", parser->global.h, SvgParserLengthType::Vertical)};
+    }
+    tvg::free(copy);
+    return origin;
+}
+
+static void _applyOrigin(Matrix* matrix, const Point& origin)
+{
+    if (!matrix) return;
+    translate(matrix, origin);
+    translateR(matrix, -origin);
+}
+
+static void _handleTransformOriginAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->origin = _transformOrigin(ctx->parser, value);
+}
+
 static void _handleTransformAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     svgParseTransform(value, node->transform);
@@ -773,6 +806,7 @@ static constexpr struct
     STYLE_DEF(stroke-dasharray, StrokeDashArray, SvgStyleFlags::StrokeDashArray),
     STYLE_DEF(stroke-dashoffset, StrokeDashOffset, SvgStyleFlags::StrokeDashOffset),
     STYLE_DEF(transform, Transform, SvgStyleFlags::Transform),
+    STYLE_DEF(transform-origin, TransformOrigin, SvgStyleFlags::TransformOrigin),
     STYLE_DEF(clip-path, ClipPath, SvgStyleFlags::ClipPath),
     STYLE_DEF(mask, Mask, SvgStyleFlags::Mask),
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
@@ -1205,6 +1239,8 @@ static bool _attrParsePatternNode(void* data, const char* key, const char* value
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.x) || !svgParseNumber(&value, nullptr, &pattern->vbox.y)) return false;
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.w) || !svgParseNumber(&value, nullptr, &pattern->vbox.h)) return false;
         if (pattern->vbox.w > 0.0f && pattern->vbox.h > 0.0f) pattern->hasViewBox = true;
+    } else if (STR_AS(key, "transform-origin")) {
+        _handleTransformOriginAttr(ctx, node, value);
     } else if (STR_AS(key, "patternTransform")) {
         svgParseTransform(value, pattern->transform);
     }
@@ -2142,6 +2178,8 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
         grad->flags = (grad->flags | SvgGradientFlags::GradientUnits);
     } else if (STR_AS(key, "gradientTransform")) {
         svgParseTransform(value, grad->transform);
+    } else if (STR_AS(key, "transform-origin")) {
+        ctx->parser->gradient.origin = _transformOrigin(ctx->parser, value);
     } else {
         return false;
     }
@@ -2170,9 +2208,9 @@ static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char
     grad->radial.isRPercentage = true;
     grad->radial.isFrPercentage = true;
 
-    ctx->parser->gradient.parsedFx = false;
-    ctx->parser->gradient.parsedFy = false;
+    ctx->parser->gradient = {};
     xmlParseAttributes(buf, bufLength, _attrParseRadialGradientNode, ctx);
+    _applyOrigin(grad->transform, ctx->parser->gradient.origin);
 
     for (unsigned int i = 0; i < sizeof(radialTags) / sizeof(radialTags[0]); i++) {
         radialTags[i].tagRecalc(ctx, &grad->radial, grad->userSpace);
@@ -2407,6 +2445,8 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
         grad->flags = (grad->flags | SvgGradientFlags::GradientUnits);
     } else if (STR_AS(key, "gradientTransform")) {
         svgParseTransform(value, grad->transform);
+    } else if (STR_AS(key, "transform-origin")) {
+        ctx->parser->gradient.origin = _transformOrigin(ctx->parser, value);
     } else {
         return false;
     }
@@ -2426,7 +2466,9 @@ static SvgStyleGradient* _createLinearGradient(SvgParserContext* ctx, const char
     grad->linear.x2 = 1.0f;
     grad->linear.isX2Percentage = true;
 
+    ctx->parser->gradient = {};
     xmlParseAttributes(buf, bufLength, _attrParseLinearGradientNode, ctx);
+    _applyOrigin(grad->transform, ctx->parser->gradient.origin);
 
     for (unsigned int i = 0; i < sizeof(linear_tags) / sizeof(linear_tags[0]); i++) {
         linear_tags[i].tagRecalc(ctx, &grad->linear, grad->userSpace);
@@ -3341,6 +3383,7 @@ static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsi
 
 static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
 {
+    _applyOrigin(node->type == SvgNodeType::Pattern ? node->node.pattern.transform : node->transform, node->style->origin);
     _styleInherit(node->style, parentStyle);
     if (node->style->letterSpacingRelative) {
         node->style->letterSpacing *= _findEmBaseFontSize(node);

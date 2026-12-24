@@ -192,6 +192,10 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
 
 void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite)
 {
+    if ((from->style->flags & SvgStyleFlags::TransformOrigin) && _takesPrecedence(from->style, to->style, SvgStyleFlags::TransformOrigin, overwrite)) {
+        to->style->origin = from->style->origin;
+        _markCopied(to->style, from->style, SvgStyleFlags::TransformOrigin);
+    }
     //Copy matrix attribute
     if (from->transform && _takesPrecedence(from->style, to->style, SvgStyleFlags::Transform, overwrite)) {
         if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
