@@ -1301,7 +1301,7 @@ static Box _transformBounds(const Box& bounds, const Matrix& matrix)
     return {min.x, min.y, max.x - min.x, max.y - min.y};
 }
 
-static void _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* transform, float& startX, float& startY, int& cols, int& rows)
+static bool _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* transform, float& startX, float& startY, int& cols, int& rows)
 {
     auto box = bbox;
     Matrix inv;
@@ -1309,8 +1309,13 @@ static void _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* tra
 
     startX = cell.x + floorf((box.x - cell.x) / cell.w) * cell.w;
     startY = cell.y + floorf((box.y - cell.y) / cell.h) * cell.h;
-    cols = (int)ceilf((box.x + box.w - startX) / cell.w);
-    rows = (int)ceilf((box.y + box.h - startY) / cell.h);
+    auto w = ceilf((box.x + box.w - startX) / cell.w);
+    auto h = ceilf((box.y + box.h - startY) / cell.h);
+    // the negated condition rejects NaN as well
+    if (!(w >= 1 && h >= 1 && w * h <= 1000000)) return false;
+    cols = int(w);
+    rows = int(h);
+    return true;
 }
 
 static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath)
@@ -1331,13 +1336,22 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
 
     float startX, startY;
     int cols, rows;
-    _patternTileGrid(cell, bbox, pat.transform, startX, startY, cols, rows);
+    if (!_patternTileGrid(cell, bbox, pat.transform, startX, startY, cols, rows)) return nullptr;
+
+    // nesting multiplies the tiles, limit the sum below an outermost pattern
+    auto enclosing = ctx.patternTiles;
+    if (enclosing == 0) ctx.patternCount = 0;
+    auto tiles = std::max(enclosing, uint64_t(1)) * cols * rows;
+    ctx.patternCount += tiles;
+    if (ctx.patternCount > 1000000) return nullptr;
 
     auto contentTransform = _patternContentTransform(pat, bbox, cell);
 
     pat.applying = true;
 
+    ctx.patternTiles = tiles;
     auto base = _buildBaseTile(ctx, patternNode, vBox, svgPath);
+    ctx.patternTiles = enclosing;
     auto tilesScene = Scene::gen();
     if (base) {
         for (int r = 0; r < rows; ++r) {
