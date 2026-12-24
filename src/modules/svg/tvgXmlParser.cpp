@@ -136,6 +136,15 @@ static unsigned _xmlDecodeEntities(const char* itr, const char* itrEnd, char* de
     return dst - decoded;
 }
 
+static bool _xmlHasNamespace(const char* itr, const char* itrEnd)
+{
+    while ((itr = (const char*)memchr(itr, 'x', itrEnd - itr))) {
+        if (itrEnd - itr >= 5 && !memcmp(itr, "xmlns", 5)) return true;
+        ++itr;
+    }
+    return false;
+}
+
 static const char* _xmlFindStartTag(const char* itr, const char* itrEnd)
 {
     return (const char*)memchr(itr, '<', itrEnd - itr);
@@ -269,10 +278,16 @@ bool isIgnoreUnsupportedLogElements(TVG_UNUSED const char* tagName)
 #endif
 }
 
-
-bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data)
+struct XmlNamespace
 {
-    if (!buf || !func) return false;
+    const char* prefix;
+    unsigned length, depth;
+    bool svg;
+};
+
+static bool _parseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data, Array<XmlNamespace>* namespaces, unsigned depth)
+{
+    if (!buf) return false;
 
     const char *itr = buf, *itrEnd = buf + bufLength;
     char* tmpBuf = tvg::malloc<char>(bufLength + 1);
@@ -318,6 +333,7 @@ bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func
         value = svgUtilSkipWhiteSpace(value, valueEnd);
         if (value < valueEnd) valueEnd = svgUtilUnskipWhiteSpace(valueEnd, value);
 
+        if (namespaces && (strncmp(key, "xmlns", 5) || (keyEnd - key > 5 && key[5] != ':'))) continue;
         memcpy(tmpBuf, key, keyEnd - key);
         tmpBuf[keyEnd - key] = '\0';
 
@@ -329,7 +345,11 @@ bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func
             tval = const_cast<char*>(svgUtilSkipWhiteSpace(tval, decodedEnd));
         }
 
-        if (!func((void*)data, tmpBuf, tval)) {
+        if (namespaces) {
+            if (*tval == '&') continue;  // an entity of the internal subset is not resolved
+            auto prefix = keyEnd - key == 5 ? keyEnd : key + 6;
+            namespaces->push({prefix, unsigned(keyEnd - prefix), depth, STR_AS(tval, "http://www.w3.org/2000/svg")});
+        } else if (!func((void*)data, tmpBuf, tval)) {
             if (_unsupported(tmpBuf, tval)) {
                 TVGLOG("SVG", "Unsupported attributes used [Elements type: %s][Id : %s][Attribute: %s][Value: %s]", xmlNodeTypeToString(((SvgParserContext*)data)->parser->node->type), ((SvgParserContext*)data)->parser->node->id ? ((SvgParserContext*)data)->parser->node->id : "NO_ID", tmpBuf, tval ? tval : "NONE");
             }
@@ -345,9 +365,15 @@ error:
     return false;
 }
 
+bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data)
+{
+    return _parseAttributes(buf, bufLength, func, data, nullptr, 0);
+}
 
 bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const void* data)
 {
+    Array<XmlNamespace> namespaces;
+    unsigned depth = 0, skip = 0;
     const char *itr = buf, *itrEnd = buf + bufLength;
 
     while (itr < itrEnd) {
@@ -402,7 +428,29 @@ bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const
                     end = svgUtilUnskipWhiteSpace(end, start);
                 }
 
-                if (!func((void*)data, type, start, (unsigned int)(end - start))) return false;
+                auto open = type == XMLType::Open || type == XMLType::OpenEmpty;
+                if (open) ++depth;
+                if (!skip && (open || type == XMLType::Close)) {
+                    auto attrs = xmlFindAttributesTag(start, end - start);
+                    if (open && _xmlHasNamespace(attrs, end)) {
+                        _parseAttributes(attrs, end - attrs, nullptr, nullptr, &namespaces, depth);
+                    }
+                    auto colon = static_cast<const char*>(memchr(start, ':', attrs - start));
+                    auto len = colon ? unsigned(colon - start) : 0u;
+                    auto svg = !colon;
+                    for (auto& ns : namespaces) {
+                        if (len == ns.length && !memcmp(start, ns.prefix, len)) svg = ns.svg;
+                    }
+                    if (!svg) skip = depth;
+                    else if (colon) start = colon + 1;
+                }
+                if (!skip && !func((void*)data, type, start, (unsigned int)(end - start))) return false;
+                if (depth && (type == XMLType::Close || type == XMLType::OpenEmpty)) {
+                    if (skip == depth) skip = 0;
+                    while (!namespaces.empty() && namespaces.last().depth == depth)
+                        namespaces.pop();
+                    --depth;
+                }
 
                 itr = p + 1;
             } else {
@@ -426,7 +474,7 @@ bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const
             end = p;
             if (strip && ((SvgParserContext*)data)->openedTag != OpenedTagType::Text) end = svgUtilUnskipWhiteSpace(end, itr);
 
-            if (itr != end) {
+            if (!skip && itr != end) {
                 auto length = (unsigned int)(end - itr);
                 if (memchr(itr, '&', length)) {
                     auto decoded = tvg::malloc<char>(length + 1);
