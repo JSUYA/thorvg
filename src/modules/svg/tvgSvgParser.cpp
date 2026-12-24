@@ -30,6 +30,16 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
+/*
+ * According to: https://www.w3.org/TR/SVG2/coords.html#Units
+ * and: https://www.w3.org/TR/css-values-4/#absolute-lengths
+ */
+#define PX_PER_IN 96         // 1 in = 96 px
+#define PX_PER_PC 16         // 1 pc = 1/6 in  -> PX_PER_IN/6
+#define PX_PER_PT 1.333333f  // 1 pt = 1/72 in -> PX_PER_IN/72
+#define PX_PER_MM 3.779528f  // 1 in = 25.4 mm -> PX_PER_IN/25.4
+#define PX_PER_CM 37.79528f  // 1 in = 2.54 cm -> PX_PER_IN/2.54
+
 static uint8_t _hexCharToDec(const char c)
 {
     if (c >= 'a') return c - 'a' + 10;
@@ -477,43 +487,66 @@ bool svgParseNumber(const char** content, const char** end, float* number)
     return true;
 }
 
+float svgUnitScale(const char* str, float emBase, float fallback, const char* end)
+{
+    if (!end) end = svgUtilUnskipWhiteSpace(str + strlen(str), str);
+    auto unit = end;
+    while (unit > str && isalpha((unsigned char)unit[-1]))
+        --unit;
+    if (end - unit == 1 && (*unit == 'Q' || *unit == 'q')) return PX_PER_MM / 4;
+    if (end - unit != 2) return fallback;
+    if (!strncasecmp(unit, "em", 2)) return emBase;
+    if (!strncasecmp(unit, "ex", 2)) return emBase * 0.5f;
+    if (!strncasecmp(unit, "cm", 2)) return PX_PER_CM;
+    if (!strncasecmp(unit, "mm", 2)) return PX_PER_MM;
+    if (!strncasecmp(unit, "pt", 2)) return PX_PER_PT;
+    if (!strncasecmp(unit, "pc", 2)) return PX_PER_PC;
+    if (!strncasecmp(unit, "in", 2)) return PX_PER_IN;
+    if (!strncasecmp(unit, "px", 2)) return 1.0f;
+    return fallback;
+}
+
 /* parse the dash pattern used during stroking a path.
  * Value:   none | <dasharray> | inherit
  * Initial:    none
  * https://www.w3.org/TR/SVG/painting.html
  */
-bool svgParseDashArray(SvgParserContext* ctx, const char* str, SvgDash* dash)
+bool svgParseDashArray(SvgParserContext* ctx, const char* str, SvgDash* dash, float emBase)
 {
     if (STR_AS(str, "none")) {
         dash->array.clear();
         return true;
     }
 
-    char* end = nullptr;
-    auto replaced = false;
-
+    Array<float> values;
     while (*str) {
-        str = svgSkipWhiteSpaceAndComma(str);
-        auto parsedValue = toFloat(str, &end);
-        if (str == end) break;
-        if (!replaced) {
-            dash->array.clear();
-            replaced = true;
-        }
-        if (parsedValue < 0.0f) {
-            dash->array.reset();
-            return false;
-        }
+        char* end;
+        auto value = toFloat(str, &end);
+        if (end == str || value < 0.0f || !std::isfinite(value)) return false;
+
         if (*end == '%') {
-            ++end;
             // Refers to the diagonal length of the viewport.
             // https://www.w3.org/TR/SVG2/coords.html#Units
-            parsedValue = (sqrtf(powf(ctx->parser->global.w, 2) + powf(ctx->parser->global.h, 2)) / sqrtf(2.0f)) * (parsedValue / 100.0f);
+            auto& box = ctx->parser->global;
+            value *= hypotf(box.w, box.h) / sqrtf(2.0f) * 0.01f;
+            ++end;
+        } else {
+            while (isalpha((unsigned char)*end))
+                ++end;
+            // check the previous letter since toFloat() may have consumed the unit
+            if (isalpha((unsigned char)end[-1])) {
+                auto scale = svgUnitScale(str, emBase, 0.0f, end);
+                if (scale == 0.0f) return false;
+                value *= scale;
+            }
         }
-        dash->array.push(parsedValue);
-        str = end;
+        if (*end && *end != ',' && !isspace((unsigned char)*end)) return false;
+        values.push(value);
+        str = svgUtilSkipWhiteSpace(svgSkipWhiteSpaceAndComma(end), nullptr);
     }
-    return !dash->array.empty();
+    if (values.empty()) return false;
+    values.move(dash->array);
+    return true;
 }
 
 char* svgParseUrlId(const char* url)
