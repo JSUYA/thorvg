@@ -3588,6 +3588,10 @@ void SvgParserContext::clear(bool all)
     }
     gradients.reset();
     gradientStack.reset();
+    while (auto pair = cloneNodes.front()) {
+        tvg::free(pair->id);
+        tvg::free(pair);
+    }
 
     _free(doc);
     doc = nullptr;
