@@ -37,34 +37,6 @@ static uint8_t _hexCharToDec(const char c)
     else return c - '0';
 }
 
-static size_t _urlDecode(const char* src, char** dst)
-{
-    if (!src) return 0;
-
-    auto length = strlen(src);
-    if (length == 0) return 0;
-
-    char* decoded = tvg::malloc<char>(sizeof(char) * length + 1);
-
-    char a, b;
-    int idx = 0;
-    while (*src) {
-        if (*src == '%' && ((a = src[1]) && (b = src[2])) && (isxdigit(a) && isxdigit(b))) {
-            decoded[idx++] = (_hexCharToDec(a) << 4) + _hexCharToDec(b);
-            src += 3;
-        } else if (*src == '+') {
-            decoded[idx++] = ' ';
-            src++;
-        } else {
-            decoded[idx++] = *src++;
-        }
-    }
-    decoded[idx] = '\0';
-
-    *dst = decoded;
-    return idx + 1;
-}
-
 static void _hslToRgb(float h, float s, float l, uint8_t& r, uint8_t& g, uint8_t& b)
 {
     if (tvg::zero(s)) {
@@ -516,6 +488,19 @@ bool svgParseDashArray(SvgParserContext* ctx, const char* str, SvgDash* dash)
     return !dash->array.empty();
 }
 
+char* svgDecodeUrl(char* url)
+{
+    auto dst = url;
+    for (auto src = url; *src; ++src, ++dst) {
+        if (*src == '%' && isxdigit((unsigned char)src[1]) && isxdigit((unsigned char)src[2])) {
+            *dst = (_hexCharToDec(src[1]) << 4) + _hexCharToDec(src[2]);
+            src += 2;
+        } else *dst = *src;
+    }
+    *dst = '\0';
+    return url;
+}
+
 char* svgParseUrlId(const char* url)
 {
     auto open = strchr(url, '(');
@@ -537,7 +522,7 @@ char* svgParseUrlId(const char* url)
         if (*id == ' ' || *id == '\'') return nullptr;
     }
 
-    return duplicate(open, (close - open + 1));
+    return svgDecodeUrl(duplicate(open, (close - open + 1)));
 }
 
 bool svgParseColor(const char* str, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t* a, char** ref)
@@ -742,7 +727,10 @@ const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size)
     const char* mimetype;
     imageMimeTypeEncoding encoding;
     if (!_isValidImageMimeTypeAndEncoding(&href, &mimetype, &encoding)) return nullptr;
-    size = (encoding == imageMimeTypeEncoding::base64) ? b64Decode(href, strlen(href), decoded) : _urlDecode(href, decoded);
+    if (encoding == imageMimeTypeEncoding::utf8) {
+        *decoded = svgDecodeUrl(duplicate(href));
+        size = strlen(*decoded) + 1;
+    } else size = b64Decode(href, strlen(href), decoded);
     return mimetype;
 }
 

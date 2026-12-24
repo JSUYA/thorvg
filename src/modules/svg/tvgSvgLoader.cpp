@@ -1536,7 +1536,7 @@ static SvgNode* _createLineNode(SvgParserContext* ctx, SvgNode* parent, const ch
 static char* _idFromHref(const char* href)
 {
     href = svgUtilSkipWhiteSpace(href, nullptr);
-    if ((*href) == '#') href++;
+    if ((*href) == '#') return svgDecodeUrl(duplicate(href + 1));
     return duplicate(href);
 }
 
