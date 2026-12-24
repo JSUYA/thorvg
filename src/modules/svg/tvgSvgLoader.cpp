@@ -23,7 +23,7 @@
 #include "tvgStr.h"
 #include "tvgMath.h"
 #include "tvgColor.h"
-#include "tvgLoader.h"
+#include "tvgLoaderMgr.h"
 #include "tvgXmlParser.h"
 #include "tvgSvgLoader.h"
 #include "tvgSvgBuilder.h"
@@ -375,24 +375,17 @@ static constexpr struct
 _PARSE_TAG(BlendMethod, blendMode, BlendMode, blendModeTags, BlendMethod::Normal)
 
 
-static size_t _srcFromUrl(const char* url, char*& src)
+static size_t _srcFromUrl(const char* url, const char*& src)
 {
-    src = (char*)strchr(url, '(');
-    auto close = strchr(url, ')');
-    if (!src || !close || src >= close) return 0;
+    if (strncasecmp(url, "url(", 4)) return 0;
+    auto close = strchr(url + 4, ')');
+    if (!close) return 0;
 
-    src = strchr(src, '\'');
-    if (!src || src >= close) return 0;
-    ++src;
-
-    close = strchr(src, '\'');
-    if (!close || close == src) return 0;
-    --close;
-
-    while (src < close && *src == ' ') ++src;
-    while (src < close && *close == ' ') --close;
-
-    return close - src + 1;
+    constexpr auto trim = " \t\r\n'\"";
+    src = url + 4 + strspn(url + 4, trim);
+    while (close > src && strchr(trim, close[-1]))
+        --close;
+    return close - src;
 }
 
 
@@ -1619,7 +1612,7 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
         if (font.name) tvg::free(font.name);
         font.name = _unquote(value);
     } else if (STR_AS(key, "src")) {
-        char* src;
+        const char* src;
         tvg::free(font.src);
         font.srcLen = _srcFromUrl(value, src);
         font.src = font.srcLen ? duplicate(src, font.srcLen) : nullptr;
@@ -3599,8 +3592,7 @@ void SvgParserContext::clear(bool all)
         tvg::free(p);
     }
     for (auto& p : fonts) {
-        Text::unload(p.name);
-        tvg::free(p.decoded);
+        LoaderMgr::retrieve(p.loader);
         tvg::free(p.src);
         tvg::free(p.name);
     }
