@@ -1072,122 +1072,136 @@ static bool _rasterGradientRect(SwSurface* surface, const RenderRegion& bbox, co
 /* Rle Gradient                                                         */
 /************************************************************************/
 
-static bool _rasterCompositeGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill, SwMask maskOp)
+static bool _rasterCompositeGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill, SwMask maskOp)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
     auto cstride = surface->compositor->image.stride;
     auto cbuffer = surface->compositor->image.buf8;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto cmp = &cbuffer[span->y * cstride + span->x];
-        fillRaster(fill, cmp, span->y, span->x, span->len, maskOp, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto cmp = &cbuffer[span->y * cstride + x];
+        fillRaster(fill, cmp, span->y, x, len, maskOp, span->coverage);
     }
     return _compositeMaskImage(surface, surface->compositor->image, surface->compositor->bbox);
 }
 
-static bool _rasterDirectGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill, SwMask maskOp)
+static bool _rasterDirectGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill, SwMask maskOp)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
     auto cstride = surface->compositor->image.stride;
     auto cbuffer = surface->compositor->image.buf8;
     auto dbuffer = surface->buf8;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto cmp = &cbuffer[span->y * cstride + span->x];
-        auto dst = &dbuffer[span->y * surface->stride + span->x];
-        fillRaster(fill, dst, span->y, span->x, span->len, cmp, maskOp, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto cmp = &cbuffer[span->y * cstride + x];
+        auto dst = &dbuffer[span->y * surface->stride + x];
+        fillRaster(fill, dst, span->y, x, len, cmp, maskOp, span->coverage);
     }
     return true;
 }
 
-static bool _rasterGradientMaskedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterGradientMaskedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
     auto method = surface->compositor->method;
     auto maskOp = _getMaskOp(method);
 
-    if (_direct(method)) return _rasterDirectGradientMaskedRle(surface, rle, fill, maskOp);
-    else return _rasterCompositeGradientMaskedRle(surface, rle, fill, maskOp);
+    if (_direct(method)) return _rasterDirectGradientMaskedRle(surface, rle, bbox, fill, maskOp);
+    else return _rasterCompositeGradientMaskedRle(surface, rle, bbox, fill, maskOp);
     return false;
 }
 
-static bool _rasterGradientMattedRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterGradientMattedRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
     if (surface->channelSize == sizeof(uint8_t)) {
         TVGERR("SW_ENGINE", "Not supported grayscale gradient!");
         return false;
     }
 
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
     auto csize = surface->compositor->image.channelSize;
     auto cbuffer = surface->compositor->image.buf8;
     auto alpha = surface->alpha(surface->compositor->method);
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
-        auto cmp = &cbuffer[(span->y * surface->compositor->image.stride + span->x) * csize];
-        fillRaster(fill, dst, span->y, span->x, span->len, cmp, alpha, csize, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto dst = &surface->buf32[span->y * surface->stride + x];
+        auto cmp = &cbuffer[(span->y * surface->compositor->image.stride + x) * csize];
+        fillRaster(fill, dst, span->y, x, len, cmp, alpha, csize, span->coverage);
     }
     return true;
 }
 
-static bool _rasterGradientRle8(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterGradientRle8(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto dst = &surface->buf8[span->y * surface->stride + span->x];
-        fillRaster(fill, dst, span->y, span->x, span->len, _opMaskAdd, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto dst = &surface->buf8[span->y * surface->stride + x];
+        fillRaster(fill, dst, span->y, x, len, _opMaskAdd, span->coverage);
     }
     return true;
 }
 
-static bool _rasterBlendingGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterBlendingGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
-        fillRaster(surface, fill, dst, span->y, span->x, span->len, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto dst = &surface->buf32[span->y * surface->stride + x];
+        fillRaster(surface, fill, dst, span->y, x, len, span->coverage);
     }
     return true;
 }
 
-static bool _rasterTranslucentGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterTranslucentGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
-        if (span->coverage == 255) fillRaster(fill, dst, span->y, span->x, span->len, opBlendPreNormal, 255);
-        else fillRaster(fill, dst, span->y, span->x, span->len, opBlendNormal, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto dst = &surface->buf32[span->y * surface->stride + x];
+        if (span->coverage == 255) fillRaster(fill, dst, span->y, x, len, opBlendPreNormal, 255);
+        else fillRaster(fill, dst, span->y, x, len, opBlendNormal, span->coverage);
     }
     return true;
 }
 
-static bool _rasterSolidGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterSolidGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
-    auto span = rle->data();
+    const SwSpan* end;
+    int32_t x, len;
 
-    for (uint32_t i = 0; i < rle->size(); ++i, ++span) {
-        auto dst = &surface->buf32[span->y * surface->stride + span->x];
-        if (span->coverage == 255) fillRaster(fill, dst, span->y, span->x, span->len, opBlendSrcOver, 255);
-        else fillRaster(fill, dst, span->y, span->x, span->len, opBlendInterp, span->coverage);
+    for (auto span = rle->fetch(bbox, &end); span < end; ++span) {
+        if (!span->fetch(bbox, x, len)) continue;
+        auto dst = &surface->buf32[span->y * surface->stride + x];
+        if (span->coverage == 255) fillRaster(fill, dst, span->y, x, len, opBlendSrcOver, 255);
+        else fillRaster(fill, dst, span->y, x, len, opBlendInterp, span->coverage);
     }
 
     return true;
 }
 
-static bool _rasterGradientRle(SwSurface* surface, const SwRle* rle, const SwFill* fill)
+static bool _rasterGradientRle(SwSurface* surface, const SwRle* rle, const RenderRegion& bbox, const SwFill* fill)
 {
     if (_compositing(surface)) {
-        if (_matting(surface)) return _rasterGradientMattedRle(surface, rle, fill);
-        return _rasterGradientMaskedRle(surface, rle, fill);
+        if (_matting(surface)) return _rasterGradientMattedRle(surface, rle, bbox, fill);
+        return _rasterGradientMaskedRle(surface, rle, bbox, fill);
     }
     //Rasterize 8-bit masks before dispatching to the 32-bit color paths.
-    if (surface->channelSize == sizeof(uint8_t)) return _rasterGradientRle8(surface, rle, fill);
-    if (_blending(surface)) return _rasterBlendingGradientRle(surface, rle, fill);
-    if (fill->translucent) return _rasterTranslucentGradientRle(surface, rle, fill);
-    return _rasterSolidGradientRle(surface, rle, fill);
+    if (surface->channelSize == sizeof(uint8_t)) return _rasterGradientRle8(surface, rle, bbox, fill);
+    if (_blending(surface)) return _rasterBlendingGradientRle(surface, rle, bbox, fill);
+    if (fill->translucent) return _rasterTranslucentGradientRle(surface, rle, bbox, fill);
+    return _rasterSolidGradientRle(surface, rle, bbox, fill);
 }
 
 /************************************************************************/
@@ -1327,7 +1341,7 @@ bool rasterGradientShape(SwSurface* surface, SwShape* shape, const RenderRegion&
     }
 
     if (shape->fastTrack) return _rasterGradientRect(surface, bbox, shape->fill);
-    else if (shape->rle && shape->rle->valid()) return _rasterGradientRle(surface, shape->rle, shape->fill);
+    else if (shape->rle && shape->rle->valid()) return _rasterGradientRle(surface, shape->rle, bbox, shape->fill);
     return false;
 }
 
@@ -1340,7 +1354,7 @@ bool rasterGradientStroke(SwSurface* surface, SwShape* shape, const RenderRegion
         c.a = MULTIPLY(c.a, opacity);
         return c.a > 0 ? rasterStroke(surface, shape, bbox, c) : true;
     }
-    return _rasterGradientRle(surface, shape->strokeRle, shape->stroke->fill);
+    return _rasterGradientRle(surface, shape->strokeRle, bbox, shape->stroke->fill);
 }
 
 bool rasterShape(SwSurface* surface, SwShape* shape, const RenderRegion& bbox, RenderColor& c)

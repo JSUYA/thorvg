@@ -20,6 +20,7 @@
  * SOFTWARE.
  */
 
+#include <cstring>
 #include <thorvg.h>
 #include "config.h"
 #include "testFramework.h"
@@ -364,4 +365,59 @@ TEST_CASE("Conic Filling Duplication", "[tvgFill]")
     REQUIRE(m.e31 == Approx(transform.e31).margin(0.000001));
     REQUIRE(m.e32 == Approx(transform.e32).margin(0.000001));
     REQUIRE(m.e33 == Approx(transform.e33).margin(0.000001));
+}
+
+TEST_CASE("Gradient Partial Update", "[tvgFill]")
+{
+    REQUIRE(Initializer::init() == Result::Success);
+    {
+        constexpr uint32_t SIZE = 64;
+
+        //A translucent gradient triangle and stroke, a static square and a small moving one
+        auto draw = [](uint32_t* buffer, float from, float to, bool stroke) {
+            auto canvas = unique_ptr<SwCanvas>(SwCanvas::gen());
+            REQUIRE(canvas->target(buffer, SIZE, SIZE, SIZE, ColorSpace::ARGB8888) == Result::Success);
+
+            auto fill = LinearGradient::gen();
+            REQUIRE(fill->linear(0, 0, SIZE, 0) == Result::Success);
+            Fill::ColorStop stops[2] = {{0.0f, 255, 0, 0, 128}, {1.0f, 0, 255, 0, 128}};
+            REQUIRE(fill->colorStops(stops, 2) == Result::Success);
+
+            auto gradient = Shape::gen();
+            REQUIRE(gradient->moveTo(2, 2) == Result::Success);
+            REQUIRE(gradient->lineTo(62, 2) == Result::Success);
+            REQUIRE(gradient->lineTo(2, 62) == Result::Success);
+            REQUIRE(gradient->close() == Result::Success);
+            if (stroke) {
+                REQUIRE(gradient->strokeWidth(8) == Result::Success);
+                REQUIRE(gradient->strokeFill(fill) == Result::Success);
+            } else REQUIRE(gradient->fill(fill) == Result::Success);
+            REQUIRE(canvas->add(gradient) == Result::Success);
+
+            auto square = Shape::gen();
+            REQUIRE(square->appendRect(4, 4, 16, 16) == Result::Success);
+            REQUIRE(square->fill(0, 0, 255) == Result::Success);
+            REQUIRE(canvas->add(square) == Result::Success);
+
+            auto moving = Shape::gen();
+            REQUIRE(moving->appendRect(0, 0, 4, 4) == Result::Success);
+            REQUIRE(moving->fill(255, 255, 255) == Result::Success);
+            REQUIRE(canvas->add(moving) == Result::Success);
+
+            for (auto x = from; x <= to; x += 4.0f) {
+                REQUIRE(moving->translate(x, 50) == Result::Success);
+                REQUIRE(canvas->update() == Result::Success);
+                REQUIRE(canvas->draw(x == from) == Result::Success);
+                REQUIRE(canvas->sync() == Result::Success);
+            }
+        };
+
+        for (auto stroke : {false, true}) {
+            uint32_t partial[SIZE * SIZE] = {}, full[SIZE * SIZE] = {};
+            draw(partial, 40, 52, stroke);
+            draw(full, 52, 52, stroke);
+            REQUIRE(memcmp(partial, full, sizeof(full)) == 0);
+        }
+    }
+    REQUIRE(Initializer::term() == Result::Success);
 }
