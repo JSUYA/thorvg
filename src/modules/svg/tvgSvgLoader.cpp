@@ -654,7 +654,7 @@ static void _handleMixBlendModeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* n
 
 static void _handleImageRenderingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    auto nearest = STR_AS(value, "pixelated") || STR_AS(value, "crisp-edges");
+    auto nearest = STR_AS(value, "pixelated") || STR_AS(value, "crisp-edges") || STR_AS(value, "optimizeSpeed");
     node->style->imageRendering = nearest ? FilterMethod::Nearest : FilterMethod::Bilinear;
     node->style->flags |= SvgStyleFlags::ImageRendering;
 }
