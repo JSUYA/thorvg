@@ -152,13 +152,11 @@ static const char* _xmlFindStartTag(const char* itr, const char* itrEnd)
 
 static const char* _xmlFindEndTag(const char* itr, const char* itrEnd)
 {
-    bool insideQuote[2] = {false, false}; // 0: ", 1: '
     for (; itr < itrEnd; itr++) {
-        if (*itr == '"' && !insideQuote[1]) insideQuote[0] = !insideQuote[0];
-        if (*itr == '\'' && !insideQuote[0]) insideQuote[1] = !insideQuote[1];
-        if (!insideQuote[0] && !insideQuote[1]) {
-            if ((*itr == '>') || (*itr == '<'))
-                return itr;
+        if ((*itr == '>') || (*itr == '<')) return itr;
+        if ((*itr == '"') || (*itr == '\'')) {
+            itr = (const char*)memchr(itr + 1, *itr, itrEnd - itr - 1);
+            if (!itr) return nullptr;
         }
     }
     return nullptr;
