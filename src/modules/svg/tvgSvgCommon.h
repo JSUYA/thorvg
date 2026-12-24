@@ -177,7 +177,9 @@ enum struct SvgStyleFlags
     FontWeight = 0x1000000,
     LetterSpacing = 0x2000000,
     WordSpacing = 0x4000000,
-    ImageRendering = 0x8000000
+    ImageRendering = 0x8000000,
+    TransformBox = 0x20000000,
+    TransformOrigin = 0x10000000
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -580,6 +582,8 @@ struct SvgStyleProperty
     SvgFontWeight fontWeight;
     float letterSpacing;
     float wordSpacing;
+    Point origin, originRatio;
+    bool fillBox, hasOrigin;
     SvgStyleFlags flags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
     bool curColorSet;
@@ -634,6 +638,7 @@ struct SvgParser
     SvgStopStyleFlags flags;
     struct
     {
+        Point origin;
         bool parsedFx;
         bool parsedFy;
     } gradient;

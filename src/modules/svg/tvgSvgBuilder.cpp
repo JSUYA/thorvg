@@ -53,7 +53,7 @@ static inline bool _isGroupType(SvgNodeType type)
 static Box _bounds(Paint* paint)
 {
     float x, y, w, h;
-    paint->bounds(&x, &y, &w, &h);
+    if (paint->bounds(&x, &y, &w, &h) != Result::Success) return {};
     return {x, y, w, h};
 }
 
@@ -681,7 +681,21 @@ static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
         Paint::rel(shape);
         return nullptr;
     }
-    return _applyProperty(ctx, node, shape, vBox, svgPath, false);
+    // Resolve the reference box before adding the stroke, separately for each instance.
+    auto transform = node->transform;
+    Matrix adjusted;
+    if (transform && node->style->fillBox && node->style->hasOrigin) {
+        auto box = _bounds(shape);
+        auto ratio = node->style->originRatio;
+        Point origin = {box.x + (ratio.x ? ratio.x * box.w : node->style->origin.x), box.y + (ratio.y ? ratio.y * box.h : node->style->origin.y)};
+        adjusted = *transform;
+        translate(&adjusted, origin);
+        translateR(&adjusted, -origin);
+        node->transform = &adjusted;
+    }
+    auto paint = _applyProperty(ctx, node, shape, vBox, svgPath, false);
+    node->transform = transform;
+    return paint;
 }
 
 static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform)
