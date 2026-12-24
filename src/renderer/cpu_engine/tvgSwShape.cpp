@@ -293,10 +293,9 @@ static SwOutline* _genDashOutline(const RenderShape* rshape, SwMpool* mpool, uns
     return outline;
 }
 
-static bool _axisAlignedRect(const SwOutline* outline)
+static bool _axisAlignedRect(const SwOutline* outline, bool antiAlias)
 {
     auto& path = *outline->path;
-    // TODO: We can return false if the coordinates have a fractional part, for smoother rectangle movement
     if (path.cmds.count != 5 || (path.cmds[0] != PathCommand::MoveTo && path.cmds[0] != PathCommand::LineTo)) return false;
     for (uint32_t i = 1; i < 4; ++i) {
         if (path.cmds[i] != PathCommand::LineTo) return false;
@@ -311,9 +310,14 @@ static bool _axisAlignedRect(const SwOutline* outline)
     auto a = SwPoint{pt1->x, pt3->y};
     auto b = SwPoint{pt3->x, pt1->y};
 
-    if ((*pt2 == a && *pt4 == b) || (*pt2 == b && *pt4 == a)) return true;
+    if ((*pt2 != a || *pt4 != b) && (*pt2 != b || *pt4 != a)) return false;
+    if (!antiAlias) return true;
 
-    return false;
+    // Edges between pixels need partial coverage. Allow 1/64 for the truncation of the fixed-point conversion.
+    auto aligned = [](const SwPoint& pt) {
+        return ((pt.x + 1) & 63) <= 2 && ((pt.y + 1) & 63) <= 2;
+    };
+    return aligned(*pt1) && aligned(*pt3);
 }
 
 static SwOutline* _genOutline(const RenderShape* rshape, SwMpool* mpool, unsigned tid, bool trimmed = false)
@@ -348,7 +352,7 @@ bool shapeGenRle(SwShape& shape, const RenderShape* rshape, const Matrix& transf
     utilExport(outline, transform, bbox);
 
     shape.outline = outline;
-    shape.fastTrack = !composite && (bbox.max.x - bbox.min.x >= 1.0f) && (bbox.max.y - bbox.min.y >= 1.0f) && _axisAlignedRect(outline);
+    shape.fastTrack = !composite && (bbox.max.x - bbox.min.x >= 1.0f) && (bbox.max.y - bbox.min.y >= 1.0f) && _axisAlignedRect(outline, antiAlias);
 
     if (!utilBBox(bbox, clipBox, renderBox, shape.fastTrack)) return false;
     shape.bbox = renderBox;

@@ -244,3 +244,37 @@ TEST_CASE("Shape Filling", "[tvgShape]")
 
     Paint::rel(shape);
 }
+
+TEST_CASE("Shape Rectangle Coverage", "[tvgShape]")
+{
+    REQUIRE(Initializer::init() == Result::Success);
+    {
+        auto alpha = [](float offset, uint32_t x, uint32_t y) {
+            uint32_t buffer[16 * 16] = {};
+            auto canvas = unique_ptr<SwCanvas>(SwCanvas::gen());
+            REQUIRE(canvas->target(buffer, 16, 16, 16, ColorSpace::ARGB8888) == Result::Success);
+            auto shape = Shape::gen();
+            REQUIRE(shape->appendRect(offset, offset, 8, 8) == Result::Success);
+            REQUIRE(shape->fill(255, 255, 255) == Result::Success);
+            REQUIRE(canvas->add(shape) == Result::Success);
+            REQUIRE(canvas->draw(true) == Result::Success);
+            REQUIRE(canvas->sync() == Result::Success);
+            return int(buffer[y * 16 + x] >> 24);
+        };
+
+        //Pixel aligned edges
+        REQUIRE(alpha(4.0f, 3, 8) == 0);
+        REQUIRE(alpha(4.0f, 4, 8) == 255);
+        REQUIRE(alpha(4.0f, 11, 8) == 255);
+        REQUIRE(alpha(4.0f, 12, 8) == 0);
+        REQUIRE(alpha(3.9999f, 3, 8) == 0);
+        REQUIRE(alpha(3.9999f, 11, 8) == 255);
+
+        //Edges between pixels
+        REQUIRE(abs(alpha(4.5f, 4, 8) - 128) <= 2);
+        REQUIRE(abs(alpha(4.5f, 8, 12) - 128) <= 2);
+        REQUIRE(abs(alpha(4.5f, 4, 4) - 64) <= 2);
+        REQUIRE(alpha(4.5f, 8, 8) == 255);
+    }
+    REQUIRE(Initializer::term() == Result::Success);
+}
