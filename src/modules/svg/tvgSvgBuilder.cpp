@@ -26,6 +26,7 @@
 #include "tvgFill.h"
 #include "tvgStr.h"
 #include "tvgShape.h"
+#include "tvgLoaderMgr.h"
 #include "tvgSvgCommon.h"
 #include "tvgSvgBuilder.h"
 #include "tvgSvgPath.h"
@@ -1391,8 +1392,10 @@ static void _loadFonts(Array<FontFace>& fonts)
     for (auto& p : fonts) {
         if (!p.name) continue;
 
+        char* decoded = nullptr;
         size_t size;
-        if (auto type = svgParseFontDataUri(p, size)) Text::load(p.name, p.decoded, size, type);
+        if (auto type = svgParseFontDataUri(p, &decoded, size)) p.loader = LoaderMgr::loader(p.name, decoded, size, type, {Type::Text, Ownership::Copy});
+        tvg::free(decoded);
     }
 }
 
