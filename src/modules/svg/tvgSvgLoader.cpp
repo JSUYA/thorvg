@@ -1317,7 +1317,10 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
     effect.opacity = node->style->floodColor.a = node->style->floodOpacity = 255;
 
     auto supported = true;
-    if (STR_AS(tag, "feOffset")) effect.type = SvgFilterEffect::Offset;
+    if (STR_AS(tag, "feDropShadow")) {
+        effect.type = SvgFilterEffect::DropShadow;
+        effect.stdDevX = effect.stdDevY = effect.dx = effect.dy = 2.0f;
+    } else if (STR_AS(tag, "feOffset")) effect.type = SvgFilterEffect::Offset;
     else if (STR_AS(tag, "feFlood")) effect.type = SvgFilterEffect::Flood;
     else if (STR_AS(tag, "feMerge")) effect.type = SvgFilterEffect::Merge;
     else if (STR_AS(tag, "feBlend") || STR_AS(tag, "feComposite")) effect.type = SvgFilterEffect::Blend;

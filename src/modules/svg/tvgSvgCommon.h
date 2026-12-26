@@ -427,6 +427,7 @@ struct SvgTextNode
 enum struct SvgFilterEffect : uint8_t
 {
     Blur = 0,
+    DropShadow,
     Offset,
     Flood,
     Blend,

@@ -518,7 +518,13 @@ static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgG
     auto& m = source.transform;
     auto sigmaX = 1.25f * hypotf(m.e11 * gauss.stdDevX * w, m.e12 * gauss.stdDevY * h);
     auto sigmaY = 1.25f * hypotf(m.e21 * gauss.stdDevX * w, m.e22 * gauss.stdDevY * h);
-    if (tvg::equal(sigmaX, sigmaY)) {
+    if (gauss.type == SvgFilterEffect::DropShadow) {
+        auto dx = m.e11 * gauss.dx * w + m.e12 * gauss.dy * h;
+        auto dy = m.e21 * gauss.dx * w + m.e22 * gauss.dy * h;
+        auto& color = gauss.color;
+        scene->add(SceneEffect::DropShadow, color.r, color.g, color.b, int(MULTIPLY(color.a, gauss.opacity)),
+                   double(90.0f + rad2deg(atan2f(dy, dx))), double(hypotf(dx, dy)), double(sigmaX), 55);
+    } else if (tvg::equal(sigmaX, sigmaY)) {
         if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
     } else {
         if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 1, gauss.edgeModeWrap, 55);
@@ -568,7 +574,8 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
     Scene* scene = nullptr;
 
     switch (effect.type) {
-        case SvgFilterEffect::Blur: {
+        case SvgFilterEffect::Blur:
+        case SvgFilterEffect::DropShadow: {
             scene = _filterInput(source, effect.input, region, depth);
             if (scene) _applyEffect(source, scene, effect);
             break;
