@@ -560,17 +560,9 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
     return true;
 }
 
-
-/*
- * Supported formats:
- * tag {}, .name {}, tag.name{}
- */
-const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** tag, char** name, const char** attrs, unsigned* attrsLength)
+const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** selectors, const char** attrs, unsigned* attrsLength)
 {
     if (!buf) return nullptr;
-
-    *tag = *name = nullptr;
-    *attrsLength = 0;
 
     auto itr = svgUtilSkipWhiteSpace(buf, buf + bufLength);
     auto itrEnd = (const char*)memchr(buf, '{', bufLength);
@@ -583,22 +575,8 @@ const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** tag
     *attrs = itrEnd + 1;
     *attrsLength = nextElement - *attrs;
 
-    const char *p;
-
-    itrEnd = svgUtilUnskipWhiteSpace(itrEnd, itr);
-    if (*(itrEnd - 1) == '.') return nullptr;
-
-    for (p = itr; p < itrEnd; p++) {
-        if (*p == '.') break;
-    }
-
-    if (p == itr) *tag = duplicate("all");
-    else *tag = duplicate(itr, p - itr);
-
-    if (p == itrEnd) *name = nullptr;
-    else *name = duplicate(p + 1, itrEnd - p - 1);
-
-    return (nextElement ? nextElement + 1 : nullptr);
+    *selectors = duplicate(itr, svgUtilUnskipWhiteSpace(itrEnd, itr) - itr);
+    return nextElement + 1;
 }
 
 
