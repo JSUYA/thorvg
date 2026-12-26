@@ -281,18 +281,16 @@ static bool _toPaintOrder(const char* str)
     return fillPosition < strokePosition;
 }
 
-
-#define _PARSE_TAG(Type, Name, Name1, Tags_Array, Default)                        \
-    static Type _to##Name1(const char* str)                                       \
-    {                                                                             \
-        unsigned int i;                                                           \
-                                                                                  \
-        for (i = 0; i < sizeof(Tags_Array) / sizeof(Tags_Array[0]); i++) {        \
-            if (STR_AS(str, Tags_Array[i].tag)) return Tags_Array[i].Name;       \
-        }                                                                         \
-        return Default;                                                           \
+#define _PARSE_TAG(Type, Name, Name1, Tags_Array, Default)                      \
+    static Type _to##Name1(const char* str)                                     \
+    {                                                                           \
+        unsigned int i;                                                         \
+                                                                                \
+        for (i = 0; i < sizeof(Tags_Array) / sizeof(Tags_Array[0]); i++) {      \
+            if (!strcasecmp(str, Tags_Array[i].tag)) return Tags_Array[i].Name; \
+        }                                                                       \
+        return Default;                                                         \
     }
-
 
 /* parse the line cap used during stroking a path.
  * Value:    butt | round | square | inherit
@@ -465,12 +463,12 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
 //https://www.w3.org/TR/SVGTiny12/painting.html#SpecifyingPaint
 static void _handlePaintAttr(SvgPaint* paint, const char* value)
 {
-    if (STR_AS(value, "none")) {
+    if (!strcasecmp(value, "none")) {
         //No paint property
         paint->none = true;
         return;
     }
-    if (STR_AS(value, "currentColor")) {
+    if (!strcasecmp(value, "currentColor")) {
         paint->curColor = true;
         paint->none = false;
         tvg::free(paint->url);
@@ -483,7 +481,7 @@ static void _handlePaintAttr(SvgPaint* paint, const char* value)
         paint->curColor = false;
         if (paint->url && !strncmp(value, "url", 3)) {
             auto fallback = svgUtilSkipWhiteSpace(strchr(value, ')') + 1, nullptr);
-            paint->curColor = STR_AS(fallback, "currentColor");
+            paint->curColor = !strcasecmp(fallback, "currentColor");
             if (!paint->curColor && !svgParseColor(fallback, paint->color.r, paint->color.g, paint->color.b, &paint->color.a)) paint->color.a = 0;
         } else {
             tvg::free(paint->url);
