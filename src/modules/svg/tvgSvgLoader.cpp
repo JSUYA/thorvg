@@ -3754,6 +3754,8 @@ static void _updatePattern(SvgNode* node, SvgNode* root, SvgNode* defs)
 {
     auto& fill = node->style->fill.paint;
     if (fill.url && !fill.gradient) fill.pattern = _resolvePattern(fill.url, root, defs);
+    auto& stroke = node->style->stroke.paint;
+    if (stroke.url && !stroke.none && !stroke.gradient) stroke.pattern = _resolvePattern(stroke.url, root, defs);
     for (auto& c : node->child) {
         _updatePattern(c, root, defs);
     }

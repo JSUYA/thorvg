@@ -42,7 +42,7 @@ static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox, 
 static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath);
 static Paint* _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
-static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath);
+static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath, bool stroke);
 static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMeetOrSlice meetOrSlice, float width, float height, const Box& box);
 
 static inline bool _isGroupType(SvgNodeType type)
@@ -743,7 +743,7 @@ static void _applyDash(const SvgDash& dash, Shape* vg)
     vg->strokeDash(array.data, array.count, dash.offset * scale);
 }
 
-static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport)
+static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport, bool mask = false)
 {
     auto& paint = style->stroke.paint;
     // must precede the stroke properties, the stroke width doesn't belong to the object bounding box
@@ -753,6 +753,10 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
     vg->strokeJoin(style->stroke.join);
     vg->strokeMiterlimit(style->stroke.miterlimit);
     _applyDash(style->stroke.dash, vg);
+    if (mask) {
+        vg->strokeFill(255, 255, 255, 255);
+        return;
+    }
 
     if (paint.none || (paint.gradient && paint.gradient->stops.empty())) {
         vg->strokeWidth(0.0f);
@@ -878,6 +882,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
 
     if (node->type == SvgNodeType::Doc || !node->style->display) return vg;
 
+    Paint* fillPattern = nullptr;
     //If fill property is nullptr then do nothing
     if (style->fill.paint.none) {
         //Do nothing
@@ -895,17 +900,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             vg->fill(color.r, color.g, color.b, MULTIPLY(style->fill.opacity, color.a));
         }
     } else if (style->fill.paint.pattern) {
-        if (auto patternPaint = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath)) {
-            vg->fillRule(style->fill.fillRule);
-            vg->order(style->paintOrder.strokeFirst);
-            _applyStroke(style, vg, vBox, ctx.parser->global);
-            auto patternScene = Scene::gen();
-            patternScene->add(patternPaint);
-            patternScene->add(vg);
-            patternScene->opacity(style->opacity);
-            if (node->transform && !clip) patternScene->transform(*node->transform);
-            return _applyEffects(ctx, patternScene, node, vBox, svgPath, _nodeTransform(node, vBox));
-        }
+        fillPattern = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath, false);
     } else if (style->fill.paint.curColor) {
         //Apply the current style color
         vg->fill(style->color.r, style->color.g, style->color.b, MULTIPLY(style->fill.opacity, style->color.a));
@@ -923,21 +918,27 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
         return vg;
     }
 
-    _applyStroke(style, vg, vBox, ctx.parser->global);
+    auto strokePattern = _applyPatternProperty(ctx, vg, node, style->stroke.paint.pattern, vBox, svgPath, true);
+    if (!strokePattern) _applyStroke(style, vg, vBox, ctx.parser->global);
 
     Paint* content = vg;
-    if (auto markers = _buildMarkers(ctx, node, vg, svgPath, arcJoins)) {
+    auto markers = _buildMarkers(ctx, node, vg, svgPath, arcJoins);
+    if (markers || fillPattern || strokePattern) {
         auto group = Scene::gen();
         vg->opacity(255);
         auto order = style->paintOrder;
         if (order.markers == 1) group->add(markers);
-        if (order.markers == 2) {
-            auto stroke = static_cast<Shape*>(vg->duplicate());
-            stroke->fill(0, 0, 0, 0);
-            vg->strokeWidth(0);
-            group->add(order.strokeFirst ? stroke : vg);
-            group->add(markers);
-            group->add(order.strokeFirst ? vg : stroke);
+        if (fillPattern || strokePattern || order.markers == 2) {
+            auto fill = fillPattern ? fillPattern : vg;
+            auto stroke = strokePattern ? strokePattern : vg;
+            if (fill == stroke) {
+                stroke = vg->duplicate();
+                static_cast<Shape*>(stroke)->fill(0, 0, 0, 0);
+                vg->strokeWidth(0);
+            } else if (fillPattern && strokePattern) Paint::rel(vg);
+            group->add(order.strokeFirst ? stroke : fill);
+            if (order.markers == 2) group->add(markers);
+            group->add(order.strokeFirst ? fill : stroke);
         } else group->add(vg);
         if (order.markers == 3) group->add(markers);
         group->opacity(style->opacity);
@@ -1625,7 +1626,7 @@ static bool _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* tra
     return true;
 }
 
-static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath)
+static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath, bool stroke)
 {
     if (!patternNode || patternNode->node.pattern.content->child.empty()) return nullptr;
     auto& pat = patternNode->node.pattern;
@@ -1636,14 +1637,17 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     }
 
     auto bbox = _bounds(vg);
-    if (!_validBox(bbox)) return nullptr;
+    if (!_validBox(bbox) && !(stroke && pat.patternUserSpace)) return nullptr;
 
     Box cell;
     if (!_patternCellRect(pat, bbox, vBox, cell)) return nullptr;
 
     float startX, startY;
     int cols, rows;
-    if (!_patternTileGrid(cell, bbox, pat.transform, startX, startY, cols, rows)) return nullptr;
+    auto half = stroke ? node->style->stroke.width * 0.5f : 0.0f;
+    if (stroke && node->style->stroke.join == StrokeJoin::Miter) half *= std::max(node->style->stroke.miterlimit, 1.0f);
+    Box area = {bbox.x - half, bbox.y - half, bbox.w + half * 2.0f, bbox.h + half * 2.0f};
+    if (!_patternTileGrid(cell, area, pat.transform, startX, startY, cols, rows)) return nullptr;
 
     // nesting multiplies the tiles, limit the sum below an outermost pattern
     auto enclosing = ctx.patternTiles;
@@ -1688,9 +1692,15 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
         Paint::rel(clipper);
         return nullptr;
     }
-    clipper->fillRule(node->style->fill.fillRule);
-    tilesScene->clip(clipper);
-    tilesScene->opacity(node->style->fill.opacity);
+    if (stroke) {
+        _applyStroke(node->style, clipper, vBox, ctx.parser->global, true);
+        tilesScene->mask(clipper, MaskMethod::Alpha);
+        tilesScene->opacity(node->style->stroke.opacity);
+    } else {
+        clipper->fillRule(node->style->fill.fillRule);
+        tilesScene->clip(clipper);
+        tilesScene->opacity(node->style->fill.opacity);
+    }
 
     pat.applying = false;
     return tilesScene;
