@@ -522,6 +522,7 @@ struct SvgPaintContext
         if (box.max.x > box.min.x && box.max.y > box.min.y) map = {box.w(), 0, box.min.x, 0, box.h(), box.min.y, 0, 0, 1};
         for (auto& g : gradients) {
             auto m = PAINT(g.target)->ptransform() * g.target->transform();
+            if (g.target->type() == Type::Text) m *= to<TextImpl>(g.target)->shape->transform();
             if (g.target->parent() && inverse(&m, &inv)) {
                 auto& gradient = g.fill->transform();
                 gradient = inv * transform * (g.userSpace ? gradient : map * gradient);
@@ -814,6 +815,10 @@ static Fill* _applyGradient(SvgParserContext& ctx, Paint* target, SvgStyleGradie
     if (fill && source) {
         target->ref();
         source->gradients.push({target, fill, g->userSpace});
+    } else if (fill && target->type() == Type::Text) {
+        Matrix inv;
+        auto m = target->transform() * to<TextImpl>(target)->shape->transform();
+        if (inverse(&m, &inv)) fill->transform() = inv * fill->transform();
     }
     return fill;
 }
@@ -1333,15 +1338,15 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
-static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox, bool bold)
+static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox, const Box& bbox, bool bold)
 {
     // If fill property is nullptr then do nothing
     auto paint = _contextPaint(ctx.context, style->fill.paint);
     if (paint.none) {
         //Do nothing
     } else if (paint.gradient) {
-        auto bBox = paint.gradient->userSpace ? vBox : _bounds(text);
-        text->fill(_applyGradient(ctx, text, paint.gradient, bBox, style->fill.opacity));
+        // Text::fill() scales the points to the font units, but not those of a duplicate, thus fill the glyph shape without it
+        to<ShapeImpl>(to<TextImpl>(text)->shape)->rs.fill = _applyGradient(ctx, text, paint.gradient, paint.gradient->userSpace ? vBox : bbox, style->fill.opacity);
     } else if (paint.url) {
         //TODO: Apply the color pointed by url
         TVGLOG("SVG", "The fill's url not supported.");
@@ -1644,8 +1649,12 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     layout.anchor();
     if (layout.runs.empty()) return nullptr;
 
+    BBox box;
+    box.init();
     for (auto& run : layout.runs)
-        _applyTextFill(ctx, run.node->style, run.text, vBox, run.bold);
+        _geometryBounds(run.text, tvg::identity(), box);
+    for (auto& run : layout.runs)
+        _applyTextFill(ctx, run.node->style, run.text, vBox, {box.min.x, box.min.y, box.w(), box.h()}, run.bold);
 
     return _buildTextRuns(ctx, node, vBox, svgPath, 0, layout);
 }
