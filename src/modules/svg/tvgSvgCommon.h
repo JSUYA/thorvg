@@ -201,7 +201,8 @@ enum struct SvgStyleFlags : uint64_t
     ColorInterpolationFilters = 0x1000000000ULL,
     MarkerStart = 0x2000000000ULL,
     MarkerMid = 0x4000000000ULL,
-    MarkerEnd = 0x8000000000ULL
+    MarkerEnd = 0x8000000000ULL,
+    Overflow = 0x10000000000ULL
 };
 
 constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
@@ -345,7 +346,6 @@ struct SvgSymbolNode
     AspectRatioAlign align;
     AspectRatioMeetOrSlice meetOrSlice;
     bool isPercentage[4];
-    bool overflowVisible;
     bool hasViewBox;
 };
 
@@ -422,7 +422,6 @@ struct SvgMaskNode
 {
     Box box;
     bool isPercentage[4];
-    SvgMaskType type;
     bool userSpace;
     bool maskContentUserSpace;
 };
@@ -679,6 +678,8 @@ struct SvgStyleProperty
     bool stopCurrent;
     bool letterSpacingRelative;
     bool wordSpacingRelative;
+    bool overflowHidden;
+    SvgMaskType maskType;
     BlendMethod blendMode;
     bool isolate;
     FilterMethod imageRendering;

@@ -450,7 +450,7 @@ static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, c
             scene->add(target);
             result = scene;
         }
-        result->mask(mask, maskData.type == SvgMaskType::Luminance ? MaskMethod::Luma : MaskMethod::Alpha);
+        result->mask(mask, maskNode->style->maskType == SvgMaskType::Luminance ? MaskMethod::Luma : MaskMethod::Alpha);
     }
 
     maskNode->style->mask.applying = false;
@@ -806,7 +806,7 @@ static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, 
         --ctx.markerDepth;
         marker.applying = false;
         item = _transformClip(item, m * fit);
-        if (!view.overflowVisible) item->clip(_rectClip({0, 0, view.w, view.h}, m));
+        if (target->style->overflowHidden) item->clip(_rectClip({0, 0, view.w, view.h}, m));
         if (!scene) scene = Scene::gen();
         scene->add(item);
     };
@@ -1209,7 +1209,7 @@ static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const 
     auto scene = _sceneBuildHelper(ctx, node, vBox, svgPath, false, depth + 1);
 
     if (node->node.use.symbol) {
-        if (!node->node.use.symbol->node.symbol.overflowVisible) {
+        if (node->node.use.symbol->style->overflowHidden) {
             auto symbol = _symbolGeometry(node->node.use.symbol->node.symbol, node, vBox);
             auto viewBoxClip = Shape::gen();
             viewBoxClip->appendRect(0, 0, symbol.w, symbol.h);
@@ -1541,7 +1541,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
         viewBox = view.hasViewBox ? Box{view.vx, view.vy, view.vw, view.vh} : Box{0, 0, view.w, view.h};
         if (view.w <= 0 || view.h <= 0 || !_validBox(viewBox)) return scene;
         scene->transform(node->transform * Matrix{1, 0, view.x, 0, 1, view.y, 0, 0, 1});
-        if (!view.overflowVisible) scene->clip(_rectClip({0, 0, view.w, view.h}, scene->transform()));
+        if (node->style->overflowHidden) scene->clip(_rectClip({0, 0, view.w, view.h}, scene->transform()));
         if (view.hasViewBox) {
             layer = Scene::gen();
             layer->transform(_calculateAspectRatioMatrix(view.align, view.meetOrSlice, view.w, view.h, viewBox));

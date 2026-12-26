@@ -732,8 +732,13 @@ static void _handleFilterAttr(SvgParserContext* ctx, SvgNode* node, const char* 
 
 static void _handleMaskTypeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    if (node->type != SvgNodeType::Mask) return;
-    node->node.mask.type = _toMaskType(value);
+    node->style->maskType = _toMaskType(value);
+}
+
+static void _handleOverflowAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    if (STR_AS(value, "inherit")) node->style->overflowHidden = node->parent && node->parent->style->overflowHidden;
+    else node->style->overflowHidden = !STR_AS(value, "visible") && !STR_AS(value, "auto");
 }
 
 template<int index>
@@ -900,6 +905,7 @@ static constexpr struct
     STYLE_DEF(clip-path, ClipPath, SvgStyleFlags::ClipPath),
     STYLE_DEF(mask, Mask, SvgStyleFlags::Mask),
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
+    STYLE_DEF(overflow, Overflow, SvgStyleFlags::Overflow),
     {"marker-start", sizeof("marker-start"), _handleMarkerAttr<0>, SvgStyleFlags::MarkerStart},
     {"marker-mid", sizeof("marker-mid"), _handleMarkerAttr<1>, SvgStyleFlags::MarkerMid},
     {"marker-end", sizeof("marker-end"), _handleMarkerAttr<2>, SvgStyleFlags::MarkerEnd},
@@ -1007,10 +1013,12 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 importance = true;
             }
             auto valid = true;
-            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display && styleTags[i].flag != SvgStyleFlags::FloodColor) {
+            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display && styleTags[i].flag != SvgStyleFlags::Overflow && styleTags[i].flag != SvgStyleFlags::FloodColor) {
                 valid = false;  // keep the inherited value
             } else if (styleTags[i].flag == SvgStyleFlags::BlendMode || styleTags[i].flag == SvgStyleFlags::Isolation) {
                 valid = style;
+            } else if (styleTags[i].flag == SvgStyleFlags::Overflow) {
+                valid = STR_AS(value, "visible") || STR_AS(value, "auto") || STR_AS(value, "hidden") || STR_AS(value, "scroll") || STR_AS(value, "inherit");
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
                 valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || svgParseColor(value, c, c, c, nullptr);
@@ -1131,7 +1139,6 @@ static bool _attrParseMaskNode(void* data, const char* key, const char* value)
     else if (STR_AS(key, "class")) _copyId(&node->style->cssClass, value);
     else if (STR_AS(key, "maskUnits")) { if (STR_AS(value, "userSpaceOnUse")) mask->userSpace = true; }
     else if (STR_AS(key, "maskContentUnits")) { if (STR_AS(value, "objectBoundingBox")) mask->maskContentUserSpace = false; }
-    else if (STR_AS(key, "mask-type")) mask->type = _toMaskType(value);
     else return _parseStyleAttr(ctx, key, value, false);
 
     return true;
@@ -1167,8 +1174,6 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
         symbol->h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical, &symbol->isPercentage[3]);
     } else if (STR_AS(key, "preserveAspectRatio")) {
         _parseAspectRatio(&value, &symbol->align, &symbol->meetOrSlice);
-    } else if (STR_AS(key, "overflow")) {
-        if (STR_AS(value, "visible") || STR_AS(value, "auto")) symbol->overflowVisible = true;
     } else {
         return _attrParseGNode(data, key, value);
     }
@@ -1294,7 +1299,6 @@ static SvgNode* _createMaskNode(SvgParserContext* ctx, SvgNode* parent, TVG_UNUS
 
     auto& mask = ctx->parser->node->node.mask;
     mask.maskContentUserSpace = true;
-    mask.type = SvgMaskType::Luminance;
     // default region per https://www.w3.org/TR/SVG11/masking.html#MaskElement (x/y=-10%, width/height=120%)
     mask.box = {-0.1f, -0.1f, 1.2f, 1.2f};
     mask.isPercentage[0] = mask.isPercentage[1] = mask.isPercentage[2] = mask.isPercentage[3] = true;
@@ -1336,6 +1340,7 @@ static SvgNode* _createSymbolNode(SvgParserContext* ctx, SvgNode* parent, const 
     symbol.meetOrSlice = AspectRatioMeetOrSlice::Meet;
     symbol.w = symbol.h = 1.0f;
     symbol.isPercentage[2] = symbol.isPercentage[3] = true;
+    ctx->parser->node->style->overflowHidden = true;
 
     func(buf, bufLength, _attrParseSymbolNode, ctx);
 
@@ -1362,7 +1367,7 @@ static bool _attrParseMarkerNode(void* data, const char* key, const char* value)
             else if (STR_AS(unit, "grad")) angle *= 0.9f;
             if (std::isfinite(angle)) marker.angle = angle;
         }
-    } else if (STR_AS(key, "viewBox") || STR_AS(key, "preserveAspectRatio") || STR_AS(key, "overflow")) {
+    } else if (STR_AS(key, "viewBox") || STR_AS(key, "preserveAspectRatio")) {
         return _attrParseSymbolNode(data, key, value);
     } else return _attrParseGNode(data, key, value);
     return true;
@@ -1375,6 +1380,7 @@ static SvgNode* _createMarkerNode(SvgParserContext* ctx, SvgNode* parent, const 
     view.w = view.h = 3.0f;
     view.align = AspectRatioAlign::XMidYMid;
     view.meetOrSlice = AspectRatioMeetOrSlice::Meet;
+    node->style->overflowHidden = true;
     func(buf, bufLength, _attrParseMarkerNode, ctx);
     return node;
 }
@@ -3212,8 +3218,9 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
 }
 
 // The size of the root is not known until its content is measured, 1x1 is a placeholder.
-static void _unsizedViewport(const SvgParserContext* ctx, SvgSymbolNode& view)
+static void _unsizedViewport(const SvgParserContext* ctx, SvgNode* node)
 {
+    auto& view = node->node.symbol;
     auto flag = ctx->doc->node.doc.viewFlag;
     if (flag & SvgViewFlag::Viewbox) return;
     auto& global = ctx->parser->global;
@@ -3221,7 +3228,7 @@ static void _unsizedViewport(const SvgParserContext* ctx, SvgSymbolNode& view)
     auto h = view.isPercentage[3] && !(flag & SvgViewFlag::Height) && global.h == 1.0f;
     if (!w && !h) return;
     if (!view.hasViewBox) {
-        view.overflowVisible = true;
+        node->style->overflowHidden = false;
         return;
     }
     if (w) {
@@ -3319,7 +3326,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
                     auto& global = ctx->parser->global;
                     view.parentW = global.w;
                     view.parentH = global.h;
-                    _unsizedViewport(ctx, view);
+                    _unsizedViewport(ctx, node);
                     global.w = view.hasViewBox ? view.vw : (view.isPercentage[2] ? view.w * global.w : view.w);
                     global.h = view.hasViewBox ? view.vh : (view.isPercentage[3] ? view.h * global.h : view.h);
                 }

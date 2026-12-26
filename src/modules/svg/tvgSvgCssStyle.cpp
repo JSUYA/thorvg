@@ -191,6 +191,8 @@ static void _applyRule(SvgNode* to, const SvgNode* from)
 
     if (_cascade(to->style, from->style, SvgStyleFlags::ClipPath)) _replaceOrClearUrl(&to->style->clipPath.url, from->style->clipPath.url);
     if (_cascade(to->style, from->style, SvgStyleFlags::Mask)) _replaceOrClearUrl(&to->style->mask.url, from->style->mask.url);
+    if (_cascade(to->style, from->style, SvgStyleFlags::MaskType)) to->style->maskType = from->style->maskType;
+    if (_cascade(to->style, from->style, SvgStyleFlags::Overflow)) to->style->overflowHidden = from->style->overflowHidden;
 }
 
 static bool _hasWord(const char* list, const char* word, size_t n)
