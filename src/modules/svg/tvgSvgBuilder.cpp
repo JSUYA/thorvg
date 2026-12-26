@@ -546,7 +546,7 @@ static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* 
 {
     paint = _applyFilter(ctx, paint, node, vBox, svgPath);
     paint = _applyComposition(ctx, paint, node, vBox, svgPath, transform);
-    if (node->style->flags & SvgStyleFlags::BlendMode) paint->blend(node->style->blendMode);
+    if (node->style->blendMode != BlendMethod::Normal) paint->blend(node->style->blendMode);
     return paint;
 }
 
@@ -1235,6 +1235,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     if (node->type == SvgNodeType::Use && node->node.use.symbol && !_validBox(viewBox)) return scene;
 
     auto layer = scene;
+    auto isolate = node->style->isolate;
     if (node->type == SvgNodeType::Viewport) {
         auto view = _symbolGeometry(node->node.symbol, node->parent, vBox);
         viewBox = view.hasViewBox ? Box{view.vx, view.vy, view.vw, view.vh} : Box{0, 0, view.w, view.h};
@@ -1261,6 +1262,8 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, viewBox, svgPath);
         }
         if (paint) {
+            // The scene omits the composition for the opacity if its only child is a shape or a picture.
+            if (node->style->opacity < 255 && child->style->blendMode != BlendMethod::Normal) isolate = true;
             if (child->style->hidden && !_isGroupType(child->type) && child->type != SvgNodeType::Text) paint->opacity(0);
             // TODO: enable this only when accessible is enabled at thorvg v2 (for backward compat)
             if (child->id) {
@@ -1271,6 +1274,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
         }
     }
     scene->opacity(node->style->opacity);
+    if (isolate) scene->blend(BlendMethod::Composition);
 
     if (node->type != SvgNodeType::Viewport) return (Scene*)_applyEffects(ctx, scene, node, vBox, svgPath, _nodeTransform(node, vBox));
 

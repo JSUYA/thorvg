@@ -720,6 +720,11 @@ static void _handleMixBlendModeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* n
     node->style->flags |= SvgStyleFlags::BlendMode;
 }
 
+static void _handleIsolationAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->isolate = !strcasecmp(value, "isolate");
+}
+
 static void _handleImageRenderingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto nearest = STR_AS(value, "pixelated") || STR_AS(value, "crisp-edges") || STR_AS(value, "optimizeSpeed");
@@ -846,6 +851,7 @@ static constexpr struct
     STYLE_DEF(stop-opacity, StopOpacity, SvgStyleFlags::StopOpacity),
     STYLE_DEF(filter, Filter, SvgStyleFlags::Filter),
     STYLE_DEF(mix-blend-mode, MixBlendMode, SvgStyleFlags::BlendMode),
+    STYLE_DEF(isolation, Isolation, SvgStyleFlags::Isolation),
     STYLE_DEF(image-rendering, ImageRendering, SvgStyleFlags::ImageRendering),
     STYLE_DEF(text-anchor, TextAnchor, SvgStyleFlags::TextAnchor),
     STYLE_DEF(alignment-baseline, AlignmentBaseline, SvgStyleFlags::AlignmentBaseline),
@@ -935,7 +941,7 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
             auto valid = true;
             if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display) {
                 valid = false;  // keep the inherited value
-            } else if (styleTags[i].flag == SvgStyleFlags::BlendMode) {
+            } else if (styleTags[i].flag == SvgStyleFlags::BlendMode || styleTags[i].flag == SvgStyleFlags::Isolation) {
                 valid = style;
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor) {
                 uint8_t c;

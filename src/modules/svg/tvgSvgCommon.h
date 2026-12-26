@@ -183,7 +183,8 @@ enum struct SvgStyleFlags : uint64_t
     StopOpacity = 0x20000000,
     TransformOrigin = 0x40000000,
     Visibility = 0x80000000,
-    ClipRule = 0x100000000ULL
+    ClipRule = 0x100000000ULL,
+    Isolation = 0x200000000ULL
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -599,6 +600,7 @@ struct SvgStyleProperty
     bool letterSpacingRelative;
     bool wordSpacingRelative;
     BlendMethod blendMode;
+    bool isolate;
     FilterMethod imageRendering;
 };
 
