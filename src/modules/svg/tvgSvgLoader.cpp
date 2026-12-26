@@ -3321,6 +3321,20 @@ static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsi
     return true;
 }
 
+static void _resetClipText(SvgNode* node)
+{
+    for (auto child : node->child) {
+        if (child->type == SvgNodeType::Text || child->type == SvgNodeType::Tspan) {
+            auto style = child->style;
+            tvg::free(style->fill.paint.url);
+            style->fill.paint = {};
+            style->fill.paint.color = {255, 255, 255, 255};
+            style->fill.opacity = style->opacity = 255;
+            style->mask.node = style->filter.node = nullptr;
+        }
+        _resetClipText(child);
+    }
+}
 
 static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
 {
@@ -3338,6 +3352,7 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
     for (auto& p : node->child) {
         _updateStyle(p, node->style);
     }
+    if (node->type == SvgNodeType::ClipPath) _resetClipText(node);
 }
 
 static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyleGradient*>* gradients)

@@ -39,8 +39,8 @@
 /************************************************************************/
 
 static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox);
-static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform);
-static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform, Paint** result);
+static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath);
+static Paint* _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
 static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath);
 static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMeetOrSlice meetOrSlice, float width, float height, const Box& box);
@@ -286,38 +286,48 @@ static Matrix _nodeTransform(const SvgNode* node, const Box& vBox)
     return node->transform ? *node->transform : tvg::identity();
 }
 
-static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, Paint** clipped)
+static Paint* _transformClip(Paint* paint, const Matrix& transform)
 {
-    Matrix finalTransform;
-    const Matrix* transform = nullptr;
+    // A mask does not follow the transform of its paint, so move both of them in a scene.
+    if (paint->mask(nullptr) != MaskMethod::None) {
+        auto scene = Scene::gen();
+        scene->add(paint);
+        paint = scene;
+    }
+    paint->transform(transform * paint->transform());
+    return paint;
+}
 
-    //The SVG standard allows only for 'use' nodes that point directly to a basic shape.
+static Paint* _buildClipChild(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
+{
+    if (!node->style->display) return nullptr;
+    if (node->type == SvgNodeType::Text) return _textBuildHelper(ctx, node, vBox, svgPath);
+
+    Paint* paint;
     if (node->type == SvgNodeType::Use) {
-        if (node->child.count != 1) {
-            *clipped = nullptr;
-            return false;
+        // The SVG standard allows only for 'use' nodes that point directly to a basic shape or a text.
+        if (node->child.count != 1 || node->child[0]->type == SvgNodeType::Use) return nullptr;
+        paint = _buildClipChild(ctx, node->child[0], vBox, svgPath);
+        if (!paint) return nullptr;
+        paint = _transformClip(paint, _useTransform(node, vBox));
+    } else {
+        auto shape = Shape::gen();
+        if (node->style->hidden || !_recognizeShape(node, shape, vBox)) {
+            Paint::rel(shape);
+            return nullptr;
         }
-        auto child = *(node->child.data);
-        finalTransform = _useTransform(node, vBox);
-        if (child->transform) finalTransform *= *child->transform;
-
-        transform = tvg::identity((const Matrix*)(&finalTransform)) ? nullptr : &finalTransform;
-        node = child;
+        if (node->transform) shape->transform(*node->transform);
+        shape->fillRule(node->style->clipRule);
+        shape->fill(255, 255, 255, 255);
+        paint = shape;
     }
-
-    if (!node->style->display || node->style->hidden || !_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
-        *clipped = nullptr;
-        return false;
-    }
-
-    shape->fillRule(node->style->clipRule);
 
     // Apply Clip Chaining
     auto clipNode = node->style->clipPath.node;
-    if (clipNode && !clipNode->style->clipPath.applying) return _applyClip(ctx, shape, shape, node, clipNode, vBox, svgPath, transform ? *transform : _nodeTransform(node, vBox), clipped);
-
-    *clipped = shape;
-    return true;
+    if (!clipNode || clipNode->style->clipPath.applying) return paint;
+    auto clipped = _applyClip(ctx, paint, paint, node, clipNode, vBox, svgPath, _nodeTransform(node, vBox));
+    if (!clipped) Paint::rel(paint);
+    return clipped;
 }
 
 // Paint::bounds() covers the stroke as well, which the object bounding box must ignore.
@@ -376,19 +386,13 @@ static Matrix _compositionTransform(Paint* content, const SvgNode* node, const S
     return m;
 }
 
-static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform, Paint** region)
+static Paint* _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform)
 {
     Paint* unionRegion = nullptr;
     Scene* scene = nullptr;
     for (auto& p : clipNode->child) {
-        if (!p->style->display) continue;
-        auto child = Shape::gen();
-        Paint* clipped = nullptr;
-        if (!_appendClipChild(ctx, p, child, vBox, svgPath, &clipped)) {
-            Paint::rel(child);
-            continue;
-        }
-        child->fill(255, 255, 255, 255);
+        auto clipped = _buildClipChild(ctx, p, vBox, svgPath);
+        if (!clipped) continue;
         if (!unionRegion) unionRegion = clipped;
         else {
             if (!scene) {
@@ -400,41 +404,33 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
         }
     }
 
-    if (!unionRegion) {
-        *region = nullptr;
-        return false;
-    }
-
-    unionRegion->transform(_compositionTransform(content, node, clipNode, SvgNodeType::ClipPath, vBox, transform));
-    *region = unionRegion;
-    return true;
+    return unionRegion ? _transformClip(unionRegion, _compositionTransform(content, node, clipNode, SvgNodeType::ClipPath, vBox, transform)) : nullptr;
 }
 
-static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform, Paint** result)
+static Paint* _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform)
 {
     clipNode->style->clipPath.applying = true;
-    Paint* region = nullptr;
-    if (!_clipperUnion(ctx, content, node, clipNode, vBox, svgPath, transform, &region)) {
+    auto region = _clipperUnion(ctx, content, node, clipNode, vBox, svgPath, transform);
+    if (!region) {
         clipNode->style->clipPath.applying = false;
-        *result = nullptr;
-        return false;
+        return nullptr;
     }
 
     paint->mask(region, MaskMethod::Alpha);
 
-    *result = paint;
     if (auto innerClipNode = clipNode->style->clipPath.node) {
         if (!innerClipNode->style->clipPath.applying) {
             auto scene = Scene::gen();
             scene->add(paint);
-            if (!_applyClip(ctx, scene, content, node, innerClipNode, vBox, svgPath, transform, result)) {
+            paint = _applyClip(ctx, scene, content, node, innerClipNode, vBox, svgPath, transform);
+            if (!paint) {
                 scene->opacity(0);
-                *result = scene;
+                paint = scene;
             }
         }
     }
     clipNode->style->clipPath.applying = false;
-    return true;
+    return paint;
 }
 
 static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, const SvgNode* node, const SvgNode* maskNode, const Box& vBox, const string& svgPath, const Matrix& transform, bool wrap)
@@ -465,6 +461,7 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
 {
     auto clipNode = node->style->clipPath.node;
     auto maskNode = node->style->mask.node;
+    if (clipNode && clipNode->style->clipPath.applying) clipNode = nullptr;
     if (maskNode && maskNode->style->mask.applying) maskNode = nullptr;
 
     if (!clipNode && !maskNode) return paint;
@@ -478,8 +475,8 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     scene->add(paint);
 
     if (clipNode) {
-        Paint* clipped = nullptr;
-        if (!_applyClip(ctx, scene, paint, node, clipNode, vBox, svgPath, transform, &clipped)) {
+        auto clipped = _applyClip(ctx, scene, paint, node, clipNode, vBox, svgPath, transform);
+        if (!clipped) {
             scene->visible(false);
             return scene;
         }
@@ -601,7 +598,6 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
 {
     SvgStyleProperty* style = node->style;
 
-    //Clip transformation is applied directly to the path in the _appendClipShape function
     if (node->type == SvgNodeType::Doc || !node->style->display) return vg;
 
     //If fill property is nullptr then do nothing
@@ -732,31 +728,6 @@ static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
     }
     return _applyProperty(ctx, node, shape, vBox, svgPath, false);
 }
-
-static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform)
-{
-    uint32_t currentPtsCnt;
-    shape->path(nullptr, nullptr, nullptr, &currentPtsCnt);
-
-    if (!_recognizeShape(node, shape, vBox)) return false;
-
-    //The 'transform' matrix has higher priority than the node->transform, since it already contains it
-    auto m = transform ? transform : (node->transform ? node->transform : nullptr);
-
-    if (m) {
-        const Point *pts;
-        uint32_t ptsCnt;
-        shape->path(nullptr, nullptr, &pts, &ptsCnt);
-        auto p = const_cast<Point*>(pts) + currentPtsCnt;
-        while (currentPtsCnt++ < ptsCnt) {
-            *p *= *m;
-            ++p;
-        }
-    }
-
-    return true;
-}
-
 
 static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
 {
