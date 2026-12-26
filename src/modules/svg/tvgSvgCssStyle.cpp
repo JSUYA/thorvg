@@ -185,6 +185,11 @@ static bool _hasWord(const char* list, const char* word, size_t n)
     return false;
 }
 
+static bool _equals(const char* value, const char* expected, size_t n)
+{
+    return strlen(value) == n && !strncmp(value, expected, n);
+}
+
 static bool _matches(const SvgNode* node, const char* p, const char* end)
 {
     if (!node->elementLength) node = node->source;
@@ -196,16 +201,44 @@ static bool _matches(const SvgNode* node, const char* p, const char* end)
             ++p;
             continue;
         }
-        if (prefix == '.' || prefix == '#') ++p;
+        if (prefix == '.' || prefix == '#' || prefix == '[') ++p;
+        if (prefix == '[') p = svgUtilSkipWhiteSpace(p, end);
         auto start = p;
-        while (p < end && (isalnum((unsigned char)*p) || *p == '-' || *p == '_'))
+        while (p < end && (isalnum((unsigned char)*p) || *p == '-' || *p == '_' || (*p & 0x80)))
             ++p;
         auto n = size_t(p - start);
         if (!n) return false;
         if (prefix == '#') {
-            if (!node->id || strlen(node->id) != n || strncmp(node->id, start, n)) return false;
+            if (!node->id || !_equals(node->id, start, n)) return false;
         } else if (prefix == '.') {
             if (!node->style->cssClass || !_hasWord(node->style->cssClass, start, n)) return false;
+        } else if (prefix == '[') {
+            struct Attribute
+            {
+                const char* key;
+                size_t n;
+                const char* value;
+                size_t len;
+                bool found;
+            } attr{start, n, nullptr, 0, false};
+            p = svgUtilSkipWhiteSpace(p, end);
+            if (p < end && *p != ']') {
+                if (*p++ != '=') return false;
+                p = svgUtilSkipWhiteSpace(p, end);
+                auto quote = p < end && (*p == '"' || *p == '\'') ? *p++ : '\0';
+                attr.value = p;
+                while (p < end && (quote ? *p != quote : *p != ']' && !isspace((unsigned char)*p)))
+                    ++p;
+                attr.len = p - attr.value;
+                if (quote && p < end) ++p;
+                p = svgUtilSkipWhiteSpace(p, end);
+            }
+            if (p == end || *p++ != ']') return false;
+            xmlParseAttributes(attrs, node->tag + node->elementLength - attrs, [](void* data, const char* key, const char* value) {
+                    auto a = static_cast<Attribute*>(data);
+                    if (_equals(key, a->key, a->n)) a->found = !a->value || _equals(value, a->value, a->len);
+                    return true; }, &attr);
+            if (!attr.found) return false;
         } else if (size_t(attrs - node->tag) != n || strncmp(node->tag, start, n)) return false;
     }
     return true;
@@ -219,8 +252,10 @@ static bool _matchesSelector(const SvgNode* node, const char* selector)
     auto retryEnd = end;
     while (end > selector) {
         auto p = end;
-        while (p > selector && !isspace((unsigned char)p[-1]) && p[-1] != '>')
-            --p;
+        for (auto attr = false; p > selector && (attr || (!isspace((unsigned char)p[-1]) && p[-1] != '>')); --p) {
+            if (p[-1] == ']') attr = true;
+            else if (p[-1] == '[') attr = false;
+        }
         if (_matches(node, p, end)) {
             if (p == selector) return true;
             if (!direct) {
@@ -249,11 +284,15 @@ static bool _matchesSelector(const SvgNode* node, const char* selector)
 
 void cssInsertRule(SvgNode* style, SvgNode* rule)
 {
+    // the counts of the ids, the classes with the attributes and the types, 20 bits for each of the lower two
     auto& weight = rule->node.cssStyle.specificity;
     for (auto p = rule->id; *p; ++p) {
         if (*p == '#') weight += 1ULL << 40;
         else if (*p == '.') weight += 1ULL << 20;
-        else if (isalpha((unsigned char)*p) && (p == rule->id || isspace((unsigned char)p[-1]) || p[-1] == '>')) ++weight;
+        else if (*p == '[') {
+            weight += 1ULL << 20;
+            if (!(p = strchr(p, ']'))) break;
+        } else if (isalpha((unsigned char)*p) && (p == rule->id || isspace((unsigned char)p[-1]) || p[-1] == '>')) ++weight;
     }
     auto& rules = style->child;
     auto i = rules.count - 1;

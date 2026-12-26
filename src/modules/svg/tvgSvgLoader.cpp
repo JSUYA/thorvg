@@ -3005,32 +3005,6 @@ static void _svgLoaderParserText(SvgParserContext* ctx, const char* content, uns
 }
 
 
-static char* _parseName(char* str, const char* delims, char** saveptr)
-{
-    auto pch = strtok_r(str, delims, saveptr);
-
-    while (pch) {
-        while (*pch && isspace(*pch)) pch++;
-
-        if (*pch == '\0') {
-            pch = strtok_r(nullptr, delims, saveptr);
-            continue;
-        }
-
-        auto end = pch + strlen(pch) - 1;
-        while (end > pch && isspace(*end)) *end-- = '\0';
-
-        if (*pch == '\0') {
-            pch = strtok_r(nullptr, delims, saveptr);
-            continue;
-        }
-        break;
-    }
-    return pch;
-}
-
-
-
 static void _free(SvgStyleProperty* style)
 {
     if (!style) return;
@@ -3124,11 +3098,17 @@ static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* conte
         if (STR_AS(selectors, "@font-face")) {
             _createFontFace(ctx, attrs, attrsLength, xmlParseW3CAttribute);
         } else {
-            char* save = nullptr;
-            for (auto s = _parseName(selectors, ",", &save); s; s = _parseName(nullptr, ",", &save)) {
-                auto rule = _createCssStyleNode(ctx, ctx->cssStyle, attrs, attrsLength, xmlParseW3CAttribute);
-                _copyId(&rule->id, s);
-                cssInsertRule(ctx->cssStyle, rule);
+            auto end = selectors + strlen(selectors);
+            for (const char* s = selectors; s < end;) {
+                auto p = xmlFindCSS(s, end, ",");
+                s = svgUtilSkipWhiteSpace(s, p);
+                if (s < p) {
+                    auto rule = _createCssStyleNode(ctx, ctx->cssStyle, attrs, attrsLength, xmlParseW3CAttribute);
+                    tvg::free(rule->id);
+                    rule->id = duplicate(s, svgUtilUnskipWhiteSpace(p, s) - s);
+                    cssInsertRule(ctx->cssStyle, rule);
+                }
+                s = p + 1;
             }
         }
         length -= next - content;
