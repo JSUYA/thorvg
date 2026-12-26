@@ -1516,6 +1516,9 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
 
     _loadFonts(ctx.fonts);
 
+    auto transform = ctx.doc->transform;
+    ctx.doc->transform = nullptr;
+
     auto docNode = _sceneBuildHelper(ctx, ctx.doc, vBox, svgPath, false, 0);
 
     if (docNode && !(viewFlag & SvgViewFlag::Viewbox)) {
@@ -1558,6 +1561,20 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
     ctx.doc->node.doc.vbox = vBox;
     ctx.doc->node.doc.w = w;
     ctx.doc->node.doc.h = h;
+
+    if (transform) {
+        if (!(ctx.doc->style->flags & SvgStyleFlags::TransformOrigin)) {
+            translate(transform, {w * 0.5f, h * 0.5f});
+            translateR(transform, {w * -0.5f, h * -0.5f});
+        }
+        auto viewport = Scene::gen();
+        viewport->clip(static_cast<Shape*>(viewBoxClip->duplicate()));
+        viewport->add(clippingLayer);
+        viewBoxClip->transform(*transform);
+        clippingLayer->transform(*transform);
+        clippingLayer = viewport;
+        tvg::free(transform);
+    }
 
     auto root = Scene::gen();
     root->add(clippingLayer);
