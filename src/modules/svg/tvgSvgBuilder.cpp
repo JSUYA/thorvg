@@ -1324,7 +1324,7 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
-static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox)
+static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox)
 {
     // If fill property is nullptr then do nothing
     auto paint = _contextPaint(ctx.context, style->fill.paint);
@@ -1340,7 +1340,7 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
         const auto& color = paint.curColor ? style->color : paint.color;
         if (style->fontWeight >= SvgFontWeight::Weight600) {
             text->fill(color.r, color.g, color.b);
-            text->outline(textNode.fontSize * 0.03f, color.r, color.g, color.b);
+            text->outline(style->fontSize * 0.03f, color.r, color.g, color.b);
             text->opacity(style->fill.opacity);
         } else to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, style->fill.opacity);
     }
@@ -1439,12 +1439,12 @@ static bool _applyFontFamily(Text* text, const char* family)
 
 static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, const SvgNode* node)
 {
-    if (!textNode->text) return nullptr;
+    if (!textNode->text || node->style->fontSize <= 0.0f) return nullptr;
 
     auto text = Text::gen();
 
     //TODO: handle def values of font and size as used in a system?
-    auto size = textNode->fontSize * 0.75f; //1 pt = 1/72; 1 in = 96 px; -> 72/96 = 0.75
+    auto size = node->style->fontSize * 0.75f;  // 1 pt = 1/72; 1 in = 96 px; -> 72/96 = 0.75
     if (!_applyFontFamily(text, node->style->fontFamily)) {
         text->font(nullptr);         //fallback to any available font
     }
@@ -1536,7 +1536,6 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
         if (textNode.text) {
             auto xmlSpace = child->xmlSpace;
             for (auto n = child->parent; n; n = n->parent) {
-                if (textNode.fontSize <= 0.0f) textNode.fontSize = n->node.text.fontSize;
                 if (xmlSpace == SvgXmlSpace::None) xmlSpace = n->xmlSpace;
                 if (n->type == SvgNodeType::Text) break;
             }
@@ -1550,7 +1549,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
                 _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
-                _applyTextFill(ctx, child->style, text, textNode, vBox);
+                _applyTextFill(ctx, child->style, text, vBox);
                 if (child->style->hidden) text->opacity(0);
                 scene->add(_applyEffects(ctx, text, child, vBox, svgPath, _nodeTransform(child, vBox)));
             }
@@ -1575,7 +1574,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _applyTextFill(ctx, node->style, text, *textNode, vBox);
+        _applyTextFill(ctx, node->style, text, vBox);
         return _applyEffects(ctx, text, node, vBox, svgPath, _nodeTransform(node, vBox));
     }
 
@@ -1588,7 +1587,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
-        _applyTextFill(ctx, node->style, text, *textNode, vBox);
+        _applyTextFill(ctx, node->style, text, vBox);
         if (node->style->hidden) text->opacity(0);
         scene->add(text);
     }

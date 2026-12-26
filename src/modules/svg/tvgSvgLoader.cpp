@@ -109,7 +109,7 @@ static void _parseAspectRatio(const char** content, AspectRatioAlign* align, Asp
 static float _findEmBaseFontSize(const SvgNode* from)
 {
     for (auto n = from; n; n = n->parent) {
-        if ((n->type == SvgNodeType::Text || n->type == SvgNodeType::Tspan) && n->node.text.fontSize > 0.0f) return n->node.text.fontSize;
+        if (n->style->flags & SvgStyleFlags::FontSize) return n->style->fontSize < 0.0f ? -n->style->fontSize * _findEmBaseFontSize(n->parent) : n->style->fontSize;
     }
     return DEFAULT_FONT_SIZE;
 }
@@ -168,11 +168,25 @@ static float _toFontSize(const SvgParser* parser, const char* str)
 {
     char* end = nullptr;
     auto parsedValue = toFloat(str, &end);
-    if (parsedValue < 0.0f) parsedValue = 0.0f;
+    if (parsedValue < 0.0f || !std::isfinite(parsedValue)) return NAN;
 
-    auto base = _findEmBaseFontSize(parser && parser->node ? parser->node->parent : nullptr);
-    if (_isPercentage(end)) return (parsedValue / 100.0f) * base;
-    return parsedValue * svgUnitScale(str, base);
+    if (end == str) {
+        static constexpr struct
+        {
+            const char* name;
+            float scale;
+        } sizes[] = {{"xx-small", 0.6f}, {"x-small", 0.75f}, {"small", 8.0f / 9.0f}, {"medium", 1.0f}, {"large", 1.2f}, {"x-large", 1.5f}, {"xx-large", 2.0f}, {"xxx-large", 3.0f}};
+        for (auto& size : sizes) {
+            if (!strcasecmp(str, size.name)) return DEFAULT_FONT_SIZE * size.scale;
+        }
+        if (!strcasecmp(str, "larger")) return -1.2f;
+        if (!strcasecmp(str, "smaller")) return -1.0f / 1.2f;
+        return !strcasecmp(str, "inherit") ? -1.0f : NAN;
+    }
+    if (_isPercentage(end)) return -parsedValue / 100.0f;
+    if (svgUnitScale(str, 0.0f) == 0.0f) return -parsedValue * svgUnitScale(str, 1.0f);  // em or ex
+    auto size = _toFloat(parser, str, SvgParserLengthType::Other);
+    return size > 0.0f || parsedValue <= 0.0f ? size : NAN;
 }
 
 static float _gradientToFloat(const SvgParser* parser, const char* str, bool& isPercentage)
@@ -794,6 +808,11 @@ static void _handleTextAnchorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* nod
     else node->style->textAnchor = 0.0f;
 }
 
+static void _handleFontSizeAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->fontSize = _toFontSize(ctx->parser, value);
+}
+
 static void _handleFontFamilyAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     svgUtilReplace(&node->style->fontFamily, value);
@@ -922,6 +941,7 @@ static constexpr struct
     STYLE_DEF(text-anchor, TextAnchor, SvgStyleFlags::TextAnchor),
     STYLE_DEF(alignment-baseline, AlignmentBaseline, SvgStyleFlags::AlignmentBaseline),
     STYLE_DEF(dominant-baseline, DominantBaseline, SvgStyleFlags::DominantBaseline),
+    STYLE_DEF(font-size, FontSize, SvgStyleFlags::FontSize),
     STYLE_DEF(font-family, FontFamily, SvgStyleFlags::FontFamily),
     STYLE_DEF(font-weight, FontWeight, SvgStyleFlags::FontWeight),
     STYLE_DEF(letter-spacing, LetterSpacing, SvgStyleFlags::LetterSpacing),
@@ -1023,12 +1043,14 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 importance = true;
             }
             auto valid = true;
-            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display && styleTags[i].flag != SvgStyleFlags::Overflow && styleTags[i].flag != SvgStyleFlags::FloodColor) {
+            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontSize && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display && styleTags[i].flag != SvgStyleFlags::Overflow && styleTags[i].flag != SvgStyleFlags::FloodColor) {
                 valid = false;  // keep the inherited value
             } else if (styleTags[i].flag == SvgStyleFlags::BlendMode || styleTags[i].flag == SvgStyleFlags::Isolation) {
                 valid = style;
             } else if (styleTags[i].flag == SvgStyleFlags::Overflow) {
                 valid = STR_AS(value, "visible") || STR_AS(value, "auto") || STR_AS(value, "hidden") || STR_AS(value, "scroll") || STR_AS(value, "inherit");
+            } else if (styleTags[i].flag == SvgStyleFlags::FontSize) {
+                valid = !std::isnan(_toFontSize(ctx->parser, value));
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
                 valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || !strcasecmp(value, "initial") || svgParseColor(value, c, c, c, nullptr);
@@ -2168,9 +2190,10 @@ static constexpr struct
 
 static bool _attrPrescanTextFontSize(void* data, const char* key, const char* value)
 {
-    if (!STR_AS(key, "font-size")) return true;
-    auto ctx = (SvgParserContext*)data;
-    ctx->parser->node->node.text.fontSize = _toFontSize(ctx->parser, value);
+    if (STR_AS(key, "style")) {
+        return xmlParseW3CAttribute(value, strlen(value), [](void* data, const char* key, const char* value) { return !STR_AS(key, "font-size") || _parseStyleAttr(data, key, value, true); }, data);
+    }
+    if (STR_AS(key, "font-size")) return _parseStyleAttr(data, key, value, false);
     return true;
 }
 
@@ -2191,8 +2214,7 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
         }
     }
 
-    if (STR_AS(key, "font-size")) text->fontSize = _toFontSize(ctx->parser, value);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _copyId(&node->style->cssClass, value);
@@ -2205,8 +2227,6 @@ static SvgNode* _createTextNode(SvgParserContext* ctx, SvgNode* parent, const ch
 {
     ctx->parser->node = _createNode(parent, SvgNodeType::Text);
     if (!ctx->parser->node) return nullptr;
-
-    ctx->parser->node->node.text.fontSize = DEFAULT_FONT_SIZE;
 
     func(buf, bufLength, _attrPrescanTextFontSize, ctx);
     func(buf, bufLength, _attrParseTextNode, ctx);
@@ -3055,7 +3075,6 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
             to->node.text.y = from->node.text.y;
             to->node.text.dx = from->node.text.dx;
             to->node.text.dy = from->node.text.dy;
-            to->node.text.fontSize = from->node.text.fontSize;
             svgUtilReplace(&to->node.text.text, from->node.text.text);
             break;
         }
@@ -3176,7 +3195,7 @@ static void _spliceTspanClose(SvgParserContext* ctx)
 
     auto& t = cur->node.text;
     bool unpositioned = (t.x == FLT_MAX && t.y == FLT_MAX && t.dx == 0.0f && t.dy == 0.0f);
-    bool noOverride = (t.fontSize <= 0.0f && cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
+    bool noOverride = (cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
 
     auto splice = t.text && unpositioned && noOverride && !cur->excluded && cur->parent && (cur->parent->type == SvgNodeType::Text || cur->parent->type == SvgNodeType::Tspan) && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
 
@@ -3633,6 +3652,9 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
 {
     _applyOrigin(node->type == SvgNodeType::Pattern ? node->node.pattern.transform : node->transform, node->style->origin);
     _styleInherit(node->style, parentStyle);
+    auto fontSize = parentStyle ? parentStyle->fontSize : DEFAULT_FONT_SIZE;
+    if (!(node->style->flags & SvgStyleFlags::FontSize)) node->style->fontSize = fontSize;
+    else if (node->style->fontSize < 0.0f) node->style->fontSize *= -fontSize;
     if (node->type == SvgNodeType::GaussianBlur) {
         auto& effect = node->node.gaussianBlur;
         if (effect.type == SvgFilterEffect::Fill) {
@@ -3648,11 +3670,11 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
         }
     }
     if (node->style->letterSpacingRelative) {
-        node->style->letterSpacing *= _findEmBaseFontSize(node);
+        node->style->letterSpacing *= node->style->fontSize;
         node->style->letterSpacingRelative = false;
     }
     if (node->style->wordSpacingRelative) {
-        node->style->wordSpacing *= _findEmBaseFontSize(node);
+        node->style->wordSpacing *= node->style->fontSize;
         node->style->wordSpacingRelative = false;
     }
     if (node->excluded) node->style->display = false;

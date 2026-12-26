@@ -203,7 +203,8 @@ enum struct SvgStyleFlags : uint64_t
     MarkerMid = 0x4000000000ULL,
     MarkerEnd = 0x8000000000ULL,
     Overflow = 0x10000000000ULL,
-    FontFamily = 0x20000000000ULL
+    FontFamily = 0x20000000000ULL,
+    FontSize = 0x40000000000ULL
 };
 
 constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
@@ -437,7 +438,6 @@ struct SvgTextNode
     char* text;
     float x, y;
     float dx, dy;
-    float fontSize;
 };
 
 enum struct SvgFilterEffect : uint8_t
@@ -674,6 +674,7 @@ struct SvgStyleProperty
     SvgFontWeight fontWeight;
     float letterSpacing;
     float wordSpacing;
+    float fontSize;  // a negative factor until it is resolved if the size is relative to the parent one
     Point origin;
     SvgStyleFlags flags;
     SvgStyleFlags inlineFlags;
