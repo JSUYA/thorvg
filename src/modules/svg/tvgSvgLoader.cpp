@@ -794,6 +794,11 @@ static void _handleTextAnchorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* nod
     else node->style->textAnchor = 0.0f;
 }
 
+static void _handleFontFamilyAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    svgUtilReplace(&node->style->fontFamily, value);
+}
+
 static void _handleFontWeightAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->fontWeight = _toFontWeight(value);
@@ -917,6 +922,7 @@ static constexpr struct
     STYLE_DEF(text-anchor, TextAnchor, SvgStyleFlags::TextAnchor),
     STYLE_DEF(alignment-baseline, AlignmentBaseline, SvgStyleFlags::AlignmentBaseline),
     STYLE_DEF(dominant-baseline, DominantBaseline, SvgStyleFlags::DominantBaseline),
+    STYLE_DEF(font-family, FontFamily, SvgStyleFlags::FontFamily),
     STYLE_DEF(font-weight, FontWeight, SvgStyleFlags::FontWeight),
     STYLE_DEF(letter-spacing, LetterSpacing, SvgStyleFlags::LetterSpacing),
     STYLE_DEF(word-spacing, WordSpacing, SvgStyleFlags::WordSpacing)
@@ -2186,7 +2192,6 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
     }
 
     if (STR_AS(key, "font-size")) text->fontSize = _toFontSize(ctx->parser, value);
-    else if (STR_AS(key, "font-family")) svgUtilReplace(&text->fontFamily, value);
     else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
@@ -2920,6 +2925,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
     for (int i = 0; i < 3; ++i) {
         if (!(child->flags & markerFlags[i])) child->markers[i] = parent->markers[i];
     }
+    if (!(child->flags & SvgStyleFlags::FontFamily)) svgUtilReplace(&child->fontFamily, parent->fontFamily);
     if (!(child->flags & SvgStyleFlags::Visibility)) child->hidden = parent->hidden;
     if (!(child->flags & SvgStyleFlags::ClipRule)) child->clipRule = parent->clipRule;
     if (!(child->flags & SvgStyleFlags::PaintOrder)) child->paintOrder = parent->paintOrder;
@@ -2979,6 +2985,7 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
     auto style = to->style;
     *style = *from->style;
     style->cssClass = nullptr;
+    style->fontFamily = duplicate(style->fontFamily);
     style->fill.paint.url = duplicate(style->fill.paint.url);
     style->stroke.paint.url = duplicate(style->stroke.paint.url);
     style->clipPath.url = duplicate(style->clipPath.url);
@@ -3050,7 +3057,6 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
             to->node.text.dy = from->node.text.dy;
             to->node.text.fontSize = from->node.text.fontSize;
             svgUtilReplace(&to->node.text.text, from->node.text.text);
-            svgUtilReplace(&to->node.text.fontFamily, from->node.text.fontFamily);
             break;
         }
         default: {
@@ -3170,7 +3176,7 @@ static void _spliceTspanClose(SvgParserContext* ctx)
 
     auto& t = cur->node.text;
     bool unpositioned = (t.x == FLT_MAX && t.y == FLT_MAX && t.dx == 0.0f && t.dy == 0.0f);
-    bool noOverride = (t.fontSize <= 0.0f && !t.fontFamily && cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
+    bool noOverride = (t.fontSize <= 0.0f && cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
 
     auto splice = t.text && unpositioned && noOverride && !cur->excluded && cur->parent && (cur->parent->type == SvgNodeType::Text || cur->parent->type == SvgNodeType::Tspan) && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
 
@@ -3426,6 +3432,7 @@ static void _free(SvgStyleProperty* style)
     tvg::free(style->clipPath.url);
     tvg::free(style->mask.url);
     tvg::free(style->cssClass);
+    tvg::free(style->fontFamily);
 
     if (style->fill.paint.gradient) {
         style->fill.paint.gradient->clear();
@@ -3485,7 +3492,6 @@ static void _free(SvgNode* node)
          case SvgNodeType::Tspan:
          case SvgNodeType::Text: {
              tvg::free(node->node.text.text);
-             tvg::free(node->node.text.fontFamily);
              break;
          }
          case SvgNodeType::Filter: {

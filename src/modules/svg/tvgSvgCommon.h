@@ -202,7 +202,8 @@ enum struct SvgStyleFlags : uint64_t
     MarkerStart = 0x2000000000ULL,
     MarkerMid = 0x4000000000ULL,
     MarkerEnd = 0x8000000000ULL,
-    Overflow = 0x10000000000ULL
+    Overflow = 0x10000000000ULL,
+    FontFamily = 0x20000000000ULL
 };
 
 constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
@@ -434,7 +435,6 @@ struct SvgCssStyleNode
 struct SvgTextNode
 {
     char* text;
-    char* fontFamily;
     float x, y;
     float dx, dy;
     float fontSize;
@@ -667,6 +667,7 @@ struct SvgStyleProperty
     int opacity;
     tvg::RGBA color;
     char* cssClass;
+    char* fontFamily;
     float textAnchor;  // 0=start, 0.5=middle, 1=end
     SvgBaseline alignmentBaseline;
     SvgBaseline dominantBaseline;

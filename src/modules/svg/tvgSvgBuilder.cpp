@@ -1437,7 +1437,7 @@ static bool _applyFontFamily(Text* text, const char* family)
     return matched;
 }
 
-static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, SvgBaseline baseline)
+static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, const SvgNode* node)
 {
     if (!textNode->text) return nullptr;
 
@@ -1445,7 +1445,7 @@ static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const
 
     //TODO: handle def values of font and size as used in a system?
     auto size = textNode->fontSize * 0.75f; //1 pt = 1/72; 1 in = 96 px; -> 72/96 = 0.75
-    if (!_applyFontFamily(text, textNode->fontFamily)) {
+    if (!_applyFontFamily(text, node->style->fontFamily)) {
         text->font(nullptr);         //fallback to any available font
     }
     text->size(size);
@@ -1460,7 +1460,7 @@ static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const
     translateR(&textTransform, {textNode->x + textNode->dx, textNode->y + textNode->dy - tm.ascent});
     text->transform(textTransform);
 
-    _applyTextBaseline(text, baseline, textTransform);
+    _applyTextBaseline(text, _effectiveBaseline(node->style), textTransform);
 
     return text;
 }
@@ -1537,7 +1537,6 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
             auto xmlSpace = child->xmlSpace;
             for (auto n = child->parent; n; n = n->parent) {
                 if (textNode.fontSize <= 0.0f) textNode.fontSize = n->node.text.fontSize;
-                if (!textNode.fontFamily) textNode.fontFamily = n->node.text.fontFamily;
                 if (xmlSpace == SvgXmlSpace::None) xmlSpace = n->xmlSpace;
                 if (n->type == SvgNodeType::Text) break;
             }
@@ -1546,7 +1545,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
             if (textNode.x == FLT_MAX) textNode.x = textPos.x;
             if (textNode.y == FLT_MAX) textNode.y = textPos.y;
 
-            auto text = _buildText(&textNode, xmlSpace, nullptr, _effectiveBaseline(child->style));
+            auto text = _buildText(&textNode, xmlSpace, nullptr, child);
             if (text) {
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
@@ -1572,7 +1571,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
 
     if (!_hasPositionedTspan(node, 0)) {
         if (node->style->hidden) return nullptr;
-        auto text = _buildText(textNode, xmlSpace, node->transform, _effectiveBaseline(node->style));
+        auto text = _buildText(textNode, xmlSpace, node->transform, node);
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
@@ -1585,7 +1584,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
 
     Point textPos = {textNode->x, textNode->y};
 
-    if (auto text = _buildText(textNode, xmlSpace, nullptr, _effectiveBaseline(node->style))) {
+    if (auto text = _buildText(textNode, xmlSpace, nullptr, node)) {
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
