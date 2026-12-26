@@ -490,9 +490,62 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
 
 struct SvgPaintContext
 {
+    struct Gradient
+    {
+        Paint* target;
+        Fill* fill;
+        bool userSpace;
+    };
+
     SvgPaintContext* previous;
     const SvgStyleProperty* style;
+    Box view;
+    Array<Gradient> gradients;
+
+    void resolve(Paint* source, const Matrix& transform)
+    {
+        if (gradients.empty()) return;
+        Matrix map = {}, inv = {};
+        inverse(&transform, &inv);
+        BBox box;
+        box.init();
+        _geometryBounds(source, inv, box);
+        if (box.max.x > box.min.x && box.max.y > box.min.y) map = {box.w(), 0, box.min.x, 0, box.h(), box.min.y, 0, 0, 1};
+        for (auto& g : gradients) {
+            auto m = PAINT(g.target)->ptransform() * g.target->transform();
+            if (g.target->parent() && inverse(&m, &inv)) {
+                auto& gradient = g.fill->transform();
+                gradient = inv * transform * (g.userSpace ? gradient : map * gradient);
+            }
+            g.target->unref();
+        }
+    }
 };
+
+static void _copyGradients(SvgPaintContext* context, const Paint* from, Paint* copy)
+{
+    if (from->type() == Type::Scene) {
+        auto child = static_cast<Scene*>(copy)->paints().begin();
+        for (auto paint : static_cast<const Scene*>(from)->paints())
+            _copyGradients(context, paint, *child++);
+        return;
+    }
+    auto shape = [](const Paint* paint) {
+        return to<ShapeImpl>(paint->type() == Type::Text ? to<TextImpl>(paint)->shape : paint);
+    };
+    for (; context; context = context->previous) {
+        for (uint32_t i = 0; i < context->gradients.count; ++i) {
+            auto gradient = context->gradients[i];
+            if (gradient.target != from) continue;
+            auto& rs = shape(copy)->rs;
+            gradient.fill = gradient.fill == shape(from)->rs.fill ? rs.fill : const_cast<Fill*>(rs.strokeFill());
+            if (!gradient.fill) continue;
+            gradient.target = copy;
+            copy->ref();
+            context->gradients.push(gradient);
+        }
+    }
+}
 
 struct SvgFilterSource
 {
@@ -501,6 +554,7 @@ struct SvgFilterSource
     Matrix transform;
     Box bbox, view, region;
     uint32_t count;
+    SvgPaintContext* context;
 };
 
 static uint32_t _paintCount(const Paint* paint)
@@ -580,6 +634,7 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
             source.count += _paintCount(paint);
             if (source.count > COUNT_MAX) return nullptr;
             paint = paint->duplicate();
+            _copyGradients(source.context, source.paint, paint);
         }
         auto scene = Scene::gen();
         scene->add(paint);
@@ -705,7 +760,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
         if (!results.empty() && results.last().output == SvgFilterInput::Unsupported) return paint;
     }
 
-    SvgFilterSource source = {nullptr, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
+    SvgFilterSource source = {nullptr, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0, ctx.context};
     auto opacity = paint->opacity();
     paint->opacity(255);
     for (uint32_t i = 0; i < filter.count; ++i) {
@@ -734,6 +789,26 @@ static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* 
     return paint;
 }
 
+static Fill* _applyGradient(SvgParserContext& ctx, Paint* target, SvgStyleGradient* g, const Box& box, int opacity)
+{
+    // a context gradient belongs to the outermost element it's passed from, its bounding box is applied by resolve() later
+    SvgPaintContext* source = nullptr;
+    for (auto context = ctx.context; context; context = context->previous) {
+        if (g != context->style->fill.paint.gradient && g != context->style->stroke.paint.gradient) break;
+        source = context;
+    }
+    auto bounds = source ? (g->userSpace ? source->view : Box{0, 0, 1, 1}) : box;
+    auto& viewport = ctx.parser->global;
+    Fill* fill;
+    if (g->type == SvgGradientType::Linear) fill = _applyLinearGradientProperty(g, bounds, viewport, opacity);
+    else fill = _applyRadialGradientProperty(g, bounds, viewport, opacity);
+    if (fill && source) {
+        target->ref();
+        source->gradients.push({target, fill, g->userSpace});
+    }
+    return fill;
+}
+
 static void _applyDash(const SvgDash& dash, Shape* vg)
 {
     if (dash.array.empty() || !(dash.pathLength > 0.0f)) {
@@ -749,7 +824,7 @@ static void _applyDash(const SvgDash& dash, Shape* vg)
     vg->strokeDash(array.data, array.count, dash.offset * scale);
 }
 
-static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport, bool mask = false)
+static void _applyStroke(SvgParserContext& ctx, SvgStyleProperty* style, Shape* vg, const Box& vBox, bool mask = false)
 {
     auto& paint = style->stroke.paint;
     // must precede the stroke properties, the stroke width doesn't belong to the object bounding box
@@ -769,9 +844,7 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
         return;
     }
     if (paint.gradient) {
-        Fill* fill;
-        if (paint.gradient->type == SvgGradientType::Linear) fill = _applyLinearGradientProperty(paint.gradient, bbox, viewport, style->stroke.opacity);
-        else fill = _applyRadialGradientProperty(paint.gradient, bbox, viewport, style->stroke.opacity);
+        auto fill = _applyGradient(ctx, vg, paint.gradient, bbox, style->stroke.opacity);
         if (fill) {
             vg->strokeFill(fill);
             return;
@@ -782,7 +855,7 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
     else vg->strokeFill(color.r, color.g, color.b, MULTIPLY(style->stroke.opacity, color.a));
 }
 
-static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, const string& svgPath, const Array<uint32_t>& arcJoins)
+static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Array<uint32_t>& arcJoins)
 {
     auto refs = node->style->markers;
     if ((!refs[0] && !refs[1] && !refs[2]) || ctx.markerDepth >= 16) return nullptr;
@@ -812,13 +885,14 @@ static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, 
         marker.applying = true;
         ++ctx.markerDepth;
         ++ctx.markerCount;
-        SvgPaintContext context{ctx.context, node->style};
+        SvgPaintContext context{ctx.context, node->style, vBox, {}};
         ctx.context = &context;
         Paint* item = _sceneBuildHelper(ctx, target, box, svgPath, false, 0);
         ctx.context = context.previous;
         --ctx.markerDepth;
         marker.applying = false;
         item = _transformClip(item, m * fit);
+        context.resolve(shape, tvg::identity());
         if (target->style->overflowHidden) item->clip(_rectClip({0, 0, view.w, view.h}, m));
         if (!scene) scene = Scene::gen();
         scene->add(item);
@@ -897,12 +971,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
         //Do nothing
     } else if (style->fill.paint.gradient) {
         auto bBox = style->fill.paint.gradient->userSpace ? vBox : _bounds(vg);
-        Fill* fill = nullptr;
-        if (style->fill.paint.gradient->type == SvgGradientType::Linear) {
-            fill = _applyLinearGradientProperty(style->fill.paint.gradient, bBox, ctx.parser->global, style->fill.opacity);
-        } else if (style->fill.paint.gradient->type == SvgGradientType::Radial) {
-            fill = _applyRadialGradientProperty(style->fill.paint.gradient, bBox, ctx.parser->global, style->fill.opacity);
-        }
+        auto fill = _applyGradient(ctx, vg, style->fill.paint.gradient, bBox, style->fill.opacity);
         if (fill) vg->fill(fill);
         else if (!style->fill.paint.gradient->stops.empty()) {
             auto color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
@@ -928,10 +997,10 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     }
 
     auto strokePattern = _applyPatternProperty(ctx, vg, node, style->stroke.paint.pattern, vBox, svgPath, true);
-    if (!strokePattern) _applyStroke(style, vg, vBox, ctx.parser->global);
+    if (!strokePattern) _applyStroke(ctx, style, vg, vBox);
 
     Paint* content = vg;
-    auto markers = _buildMarkers(ctx, node, vg, svgPath, arcJoins);
+    auto markers = _buildMarkers(ctx, node, vg, vBox, svgPath, arcJoins);
     if (markers || fillPattern || strokePattern) {
         auto group = Scene::gen();
         vg->opacity(255);
@@ -943,6 +1012,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             if (fill == stroke) {
                 stroke = vg->duplicate();
                 static_cast<Shape*>(stroke)->fill(0, 0, 0, 0);
+                _copyGradients(ctx.context, vg, stroke);
                 vg->strokeWidth(0);
             } else if (fillPattern && strokePattern) Paint::rel(vg);
             group->add(order.strokeFirst ? stroke : fill);
@@ -1216,10 +1286,11 @@ static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
 
 static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth)
 {
-    SvgPaintContext context{ctx.context, node->style};
+    SvgPaintContext context{ctx.context, node->style, vBox, {}};
     ctx.context = &context;
     auto scene = _sceneBuildHelper(ctx, node, vBox, svgPath, false, depth + 1);
     ctx.context = context.previous;
+    context.resolve(scene, _useTransform(node, vBox));
 
     if (node->node.use.symbol) {
         if (node->node.use.symbol->style->overflowHidden) {
@@ -1253,23 +1324,20 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
-static void _applyTextFill(SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox, const Box& viewport)
+static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox)
 {
     // If fill property is nullptr then do nothing
-    if (style->fill.paint.none) {
+    auto paint = _contextPaint(ctx.context, style->fill.paint);
+    if (paint.none) {
         //Do nothing
-    } else if (style->fill.paint.gradient) {
-        auto bBox = style->fill.paint.gradient->userSpace ? vBox : _bounds(text);
-        if (style->fill.paint.gradient->type == SvgGradientType::Linear) {
-            text->fill(_applyLinearGradientProperty(style->fill.paint.gradient, bBox, viewport, style->fill.opacity));
-        } else if (style->fill.paint.gradient->type == SvgGradientType::Radial) {
-            text->fill(_applyRadialGradientProperty(style->fill.paint.gradient, bBox, viewport, style->fill.opacity));
-        }
-    } else if (style->fill.paint.url) {
+    } else if (paint.gradient) {
+        auto bBox = paint.gradient->userSpace ? vBox : _bounds(text);
+        text->fill(_applyGradient(ctx, text, paint.gradient, bBox, style->fill.opacity));
+    } else if (paint.url) {
         //TODO: Apply the color pointed by url
         TVGLOG("SVG", "The fill's url not supported.");
     } else {
-        const auto& color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
+        const auto& color = paint.curColor ? style->color : paint.color;
         if (style->fontWeight >= SvgFontWeight::Weight600) {
             text->fill(color.r, color.g, color.b);
             text->outline(textNode.fontSize * 0.03f, color.r, color.g, color.b);
@@ -1483,7 +1551,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
                 _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
-                _applyTextFill(child->style, text, textNode, vBox, ctx.parser->global);
+                _applyTextFill(ctx, child->style, text, textNode, vBox);
                 if (child->style->hidden) text->opacity(0);
                 scene->add(_applyEffects(ctx, text, child, vBox, svgPath, _nodeTransform(child, vBox)));
             }
@@ -1508,7 +1576,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _applyTextFill(node->style, text, *textNode, vBox, ctx.parser->global);
+        _applyTextFill(ctx, node->style, text, *textNode, vBox);
         return _applyEffects(ctx, text, node, vBox, svgPath, _nodeTransform(node, vBox));
     }
 
@@ -1521,7 +1589,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
-        _applyTextFill(node->style, text, *textNode, vBox, ctx.parser->global);
+        _applyTextFill(ctx, node->style, text, *textNode, vBox);
         if (node->style->hidden) text->opacity(0);
         scene->add(text);
     }
@@ -1723,7 +1791,7 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
         return nullptr;
     }
     if (stroke) {
-        _applyStroke(node->style, clipper, vBox, ctx.parser->global, true);
+        _applyStroke(ctx, node->style, clipper, vBox, true);
         tilesScene->mask(clipper, MaskMethod::Alpha);
         tilesScene->opacity(node->style->stroke.opacity);
     } else {
