@@ -3383,50 +3383,34 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
     }
 }
 
+static SvgNode* _resolveUrl(const char* url, SvgNodeType type, SvgNode* root, SvgNode* defs)
+{
+    if (!url) return nullptr;
+    auto target = _findNodeById(root, url);
+    if (!target) target = _findNodeById(defs, url);
+    return target && target->type == type ? target : nullptr;
+}
+
 static void _updatePattern(SvgNode* node, SvgNode* root, SvgNode* defs)
 {
-    auto lookup = [&](const char* url) -> SvgNode* {
-        SvgNode* p = nullptr;
-        if (defs) p = _findNodeById(defs, url);
-        if (!p) p = _findNodeById(root, url);
-        if (p && p->type != SvgNodeType::Pattern) return nullptr;
-        return p;
-    };
-
     if (node->style) {
         auto& fill = node->style->fill.paint;
-        if (fill.url && !fill.gradient && !fill.pattern) fill.pattern = lookup(fill.url);
+        if (fill.url && !fill.gradient && !fill.pattern) fill.pattern = _resolveUrl(fill.url, SvgNodeType::Pattern, root, defs);
     }
     for (auto& c : node->child) {
         _updatePattern(c, root, defs);
     }
 }
 
-static void _updateComposite(SvgNode* node, SvgNode* root)
+static void _updateComposite(SvgNode* node, SvgNode* root, SvgNode* defs)
 {
-    if (node->style->clipPath.url && !node->style->clipPath.node) {
-        SvgNode* findResult = _findNodeById(root, node->style->clipPath.url);
-        if (findResult) node->style->clipPath.node = findResult;
-    }
-    if (node->style->mask.url && !node->style->mask.node) {
-        SvgNode* findResult = _findNodeById(root, node->style->mask.url);
-        if (findResult) node->style->mask.node = findResult;
-    }
-    if (node->child.count > 0) {
-        for (auto& p : node->child) {
-            _updateComposite(p, root);
-        }
-    }
-}
+    auto style = node->style;
+    style->clipPath.node = _resolveUrl(style->clipPath.url, SvgNodeType::ClipPath, root, defs);
+    style->mask.node = _resolveUrl(style->mask.url, SvgNodeType::Mask, root, defs);
+    style->filter.node = _resolveUrl(style->filter.url, SvgNodeType::Filter, root, defs);
 
-
-static void _updateFilter(SvgNode* node, SvgNode* root)
-{
-    if (node->style->filter.url && !node->style->filter.node) {
-        node->style->filter.node = _findNodeById(root, node->style->filter.url);
-    }
     for (auto& child : node->child) {
-        _updateFilter(child, root);
+        _updateComposite(child, root, defs);
     }
 }
 
@@ -3515,13 +3499,8 @@ void SvgLoader::run(unsigned tid)
                     if (defs) cssUpdateStyle(defs, ctx.cssStyle);
                 }
 
-                _updateComposite(ctx.doc, ctx.doc);
-                if (defs) _updateComposite(ctx.doc, defs);
-                if (defs) _updateComposite(defs, defs);
-
-                _updateFilter(ctx.doc, ctx.doc);
-                if (defs) _updateFilter(ctx.doc, defs);
-                if (defs) _updateFilter(defs, defs);
+                _updateComposite(ctx.doc, ctx.doc, defs);
+                if (defs) _updateComposite(defs, ctx.doc, defs);
 
                 _updateStyle(ctx.doc, nullptr);
                 if (defs) _updateStyle(defs, ctx.doc->style);
