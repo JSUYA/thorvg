@@ -1535,7 +1535,7 @@ struct SvgTextLayout
     }
 };
 
-static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& layout, int depth)
+static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& layout, float shift, int depth)
 {
     if (depth > 2192) {
         TVGERR("SVG", "Infinite recursive call - stopped after %d calls! Svg file may be incorrectly formatted.", depth);
@@ -1550,6 +1550,9 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         layout.pos += Point{run.dx, run.dy};
     }
     auto style = node->style;
+    if (style->baselineShiftBase == SvgFontBase::None) shift += style->baselineShift;
+    else shift += style->baselineShift * (style->baselineShiftBase == SvgFontBase::Own ? style : node->parent->style)->fontSize;
+
     auto first = layout.runs.count;
     auto begin = layout.pos.x;
     for (auto word = run.text; word && *word;) {
@@ -1558,7 +1561,7 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         auto end = *next;
         *next = '\0';
         bool bold;
-        if (auto text = _buildText(word, layout.pos, node, bold)) {
+        if (auto text = _buildText(word, {layout.pos.x, layout.pos.y - shift}, node, bold)) {
             layout.pos.x += _applySpacing(text, style->letterSpacing, layout.last);
             layout.gap = style->letterSpacing + (space ? style->wordSpacing : 0.0f);
             layout.pos.x += layout.gap;
@@ -1568,7 +1571,7 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         word = next;
     }
     for (auto child : node->child) {
-        if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, depth + 1);
+        if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, shift, depth + 1);
     }
 
     if (run.textLength <= 0.0f || layout.chunk > first || layout.runs.count == first) return;
@@ -1628,7 +1631,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     if (trail) *trail = '\0';
 
     SvgTextLayout layout;
-    _layoutText(node, vBox, layout, 0);
+    _layoutText(node, vBox, layout, 0.0f, 0);
     layout.anchor();
     if (layout.runs.empty()) return nullptr;
 

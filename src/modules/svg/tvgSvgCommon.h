@@ -205,7 +205,8 @@ enum struct SvgStyleFlags : uint64_t
     Overflow = 0x10000000000ULL,
     FontFamily = 0x20000000000ULL,
     FontSize = 0x40000000000ULL,
-    FontStyle = 0x80000000000ULL
+    FontStyle = 0x80000000000ULL,
+    BaselineShift = 0x100000000000ULL
 };
 
 constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
@@ -638,6 +639,13 @@ enum class SvgBaseline : uint8_t
     Mathematical
 };
 
+enum class SvgFontBase : uint8_t
+{
+    None = 0,
+    Own,
+    Parent
+};
+
 enum class SvgFontWeight : int16_t
 {
     Invalid = 0,
@@ -678,6 +686,7 @@ struct SvgStyleProperty
     SvgFontWeight fontWeight;
     float letterSpacing;
     float wordSpacing;
+    float baselineShift;
     float fontSize;  // a negative factor until it is resolved if the size is relative to the parent one
     Point origin;
     SvgStyleFlags flags;
@@ -688,6 +697,7 @@ struct SvgStyleProperty
     uint8_t stopOpacity;
     tvg::RGBA floodColor;
     uint8_t floodOpacity;
+    SvgFontBase baselineShiftBase;
     bool curColorSet;
     SvgPaintOrder paintOrder;
     bool hidden;

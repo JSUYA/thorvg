@@ -853,45 +853,38 @@ static void _handleDominantBaselineAttr(TVG_UNUSED SvgParserContext* ctx, SvgNod
     node->style->dominantBaseline = _toBaseline(value);
 }
 
-//toFloat() consumes the "em" suffix, so detect font-relative units from the value's tail instead of its end pointer
-static bool _isFontRelativeUnit(const char* value)
+static float _toSpacing(const char* value, bool& relative)
 {
-    auto p = value + strlen(value);
-    while (p > value && isspace((unsigned char)p[-1])) --p;
-    auto end = p;
-    while (p > value && isalpha((unsigned char)p[-1])) --p;
-    if (end - p != 2) return false;  //so that "rem" is not mistaken for "em"
-    return !strncmp(p, "em", 2) || !strncmp(p, "ex", 2);
+    char* end = nullptr;
+    auto parsed = toFloat(value, &end);
+    auto percentage = _isPercentage(end);
+    relative = percentage || svgUnitScale(value, 0.0f) == 0.0f;  // em or ex
+    return parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
+}
+
+static void _handleBaselineShiftAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->baselineShiftBase = SvgFontBase::Parent;
+    // default offsets: https://www.w3.org/TR/css-inline-3/#baseline-shift-property
+    if (STR_AS(value, "sub")) node->style->baselineShift = -0.2f;
+    else if (STR_AS(value, "super")) node->style->baselineShift = 1.0f / 3.0f;
+    else {
+        bool relative;
+        node->style->baselineShift = _toSpacing(value, relative);
+        node->style->baselineShiftBase = relative ? SvgFontBase::Own : SvgFontBase::None;
+    }
 }
 
 static void _handleLetterSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->flags |= SvgStyleFlags::LetterSpacing;
-    node->style->letterSpacingRelative = false;
-    if (STR_AS(value, "normal")) {
-        node->style->letterSpacing = 0.0f;
-        return;
-    }
-    char* end = nullptr;
-    auto parsed = toFloat(value, &end);
-    auto percentage = _isPercentage(end);
-    node->style->letterSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->letterSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
+    node->style->letterSpacing = _toSpacing(value, node->style->letterSpacingRelative);
 }
 
 static void _handleWordSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->flags |= SvgStyleFlags::WordSpacing;
-    node->style->wordSpacingRelative = false;
-    if (STR_AS(value, "normal")) {
-        node->style->wordSpacing = 0.0f;
-        return;
-    }
-    char* end = nullptr;
-    auto parsed = toFloat(value, &end);
-    auto percentage = _isPercentage(end);
-    node->style->wordSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->wordSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
+    node->style->wordSpacing = _toSpacing(value, node->style->wordSpacingRelative);
 }
 
 typedef void (*styleMethod)(SvgParserContext* ctx, SvgNode* node, const char* value);
@@ -946,6 +939,7 @@ static constexpr struct
     STYLE_DEF(text-anchor, TextAnchor, SvgStyleFlags::TextAnchor),
     STYLE_DEF(alignment-baseline, AlignmentBaseline, SvgStyleFlags::AlignmentBaseline),
     STYLE_DEF(dominant-baseline, DominantBaseline, SvgStyleFlags::DominantBaseline),
+    STYLE_DEF(baseline-shift, BaselineShift, SvgStyleFlags::BaselineShift),
     STYLE_DEF(font-size, FontSize, SvgStyleFlags::FontSize),
     STYLE_DEF(font-family, FontFamily, SvgStyleFlags::FontFamily),
     STYLE_DEF(font-style, FontStyle, SvgStyleFlags::FontStyle),
@@ -1097,6 +1091,8 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 // browsers drop the css-level text-top/text-bottom (https://www.w3.org/TR/css-inline-3/#dominant-baseline-property)
                 if (STR_AS(value, "text-top") || STR_AS(value, "text-bottom")) valid = false;
                 else valid = _toBaseline(value) != SvgBaseline::Auto || STR_AS(value, "auto");
+            } else if (styleTags[i].flag == SvgStyleFlags::BaselineShift) {
+                valid = _isNumber(value) || STR_AS(value, "sub") || STR_AS(value, "super") || STR_AS(value, "baseline");
             } else if (styleTags[i].flag == SvgStyleFlags::LetterSpacing || styleTags[i].flag == SvgStyleFlags::WordSpacing) {
                 char* end = nullptr;
                 toFloat(value, &end);

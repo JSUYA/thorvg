@@ -168,6 +168,10 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
         to->stopCurrent = from->stopCurrent;
     }
     if (_cascade(to, from, SvgStyleFlags::StopOpacity)) to->stopOpacity = from->stopOpacity;
+    if (_cascade(to, from, SvgStyleFlags::BaselineShift)) {
+        to->baselineShift = from->baselineShift;
+        to->baselineShiftBase = from->baselineShiftBase;
+    }
     if (_cascade(to, from, SvgStyleFlags::FontStyle)) to->italic = from->italic;
     if (_cascade(to, from, SvgStyleFlags::FontSize)) to->fontSize = from->fontSize;
     if (_cascade(to, from, SvgStyleFlags::FontFamily)) svgUtilReplace(&to->fontFamily, from->fontFamily);
