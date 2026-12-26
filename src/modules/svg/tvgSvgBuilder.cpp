@@ -1324,7 +1324,7 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
-static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox)
+static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox, bool bold)
 {
     // If fill property is nullptr then do nothing
     auto paint = _contextPaint(ctx.context, style->fill.paint);
@@ -1338,7 +1338,7 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
         TVGLOG("SVG", "The fill's url not supported.");
     } else {
         const auto& color = paint.curColor ? style->color : paint.color;
-        if (style->fontWeight >= SvgFontWeight::Weight600) {
+        if (!bold && style->fontWeight >= SvgFontWeight::Weight600) {
             text->fill(color.r, color.g, color.b);
             text->outline(style->fontSize * 0.03f, color.r, color.g, color.b);
             text->opacity(style->fill.opacity);
@@ -1421,23 +1421,66 @@ static void _applyTextBaseline(Text* text, SvgBaseline baseline, Matrix& transfo
     text->transform(transform);
 }
 
-static bool _applyFontFamily(Text* text, const char* family)
+// the i-th closest weight in hundreds, see https://www.w3.org/TR/css-fonts-3/#font-style-matching
+static int _closestWeight(int weight, int i)
 {
-    if (!family || !*family) return false;
-    if (text->font(family) == Result::Success) return true;
-
-    Array<char> name(strlen(family) + 1);
-    bool matched = false;
-    auto p = family;
-    do {
-        p = svgParseFontFamily(p, name.data);
-        if (!p) return false;
-        if (!matched && *name.data) matched = text->font(name.data) == Result::Success;
-    } while (*p++ == ',');
-    return matched;
+    if (weight > 5) return i <= 9 - weight ? weight + i : 9 - i;
+    if (weight == 4) {
+        if (i < 2) return 4 + i;
+        weight = 5;
+    }
+    return i < weight ? weight - i : i + 1;
 }
 
-static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, const SvgNode* node)
+static string _compact(const char* family)
+{
+    string name;
+    for (; *family; ++family) {
+        if (*family != ' ') name += *family;
+    }
+    return name;
+}
+
+// fonts are registered by their file names, such as NotoSans-BoldItalic
+static string _faceName(const string& family, int weight, bool italic)
+{
+    static constexpr const char* weights[] = {"", "Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black"};
+    auto name = family + '-';
+    if (weight != 4 || !italic) name += weights[weight];
+    if (italic) name += "Italic";
+    return name;
+}
+
+static bool _applyFontFamily(Text* text, const SvgStyleProperty* style, bool& bold, bool& italic)
+{
+    const char* p = style->fontFamily;
+    if (!p) return false;
+    auto weight = static_cast<int>(style->fontWeight) / 100;
+    Array<char> name(strlen(p) + 1);
+    do {
+        auto start = svgUtilSkipWhiteSpace(p, nullptr);
+        p = svgParseFontFamily(start, name.data);
+        if (!p) return false;
+        auto compact = _compact(name.data);
+        if (compact.empty()) continue;
+        for (int i = 0; i < 18; ++i) {
+            auto w = _closestWeight(weight, i % 9);
+            bold = w > 5;
+            italic = (i < 9) == style->italic;
+            if (w == 4 && !italic) {
+                if (text->font(name.data) == Result::Success) return true;
+                // A registered alias may retain the spaces collapsed by CSS.
+                string raw(start, p - start);
+                if (raw != name.data && text->font(raw.c_str()) == Result::Success) return true;
+                if (compact != name.data && text->font(compact.c_str()) == Result::Success) return true;
+            }
+            if (text->font(_faceName(compact, w, italic).c_str()) == Result::Success) return true;
+        }
+    } while (*p++ == ',');
+    return false;
+}
+
+static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, const SvgNode* node, bool& bold)
 {
     if (!textNode->text || node->style->fontSize <= 0.0f) return nullptr;
 
@@ -1445,11 +1488,13 @@ static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const
 
     //TODO: handle def values of font and size as used in a system?
     auto size = node->style->fontSize * 0.75f;  // 1 pt = 1/72; 1 in = 96 px; -> 72/96 = 0.75
-    if (!_applyFontFamily(text, node->style->fontFamily)) {
+    bool italic;
+    if (!_applyFontFamily(text, node->style, bold, italic)) {
+        bold = italic = false;
         text->font(nullptr);         //fallback to any available font
     }
     text->size(size);
-    if (node->style->italic) text->italic();
+    if (!italic && node->style->italic) text->italic();
 
     auto processedText = _processText(textNode->text, xmlSpace);
     text->text(processedText);
@@ -1545,12 +1590,13 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
             if (textNode.x == FLT_MAX) textNode.x = textPos.x;
             if (textNode.y == FLT_MAX) textNode.y = textPos.y;
 
-            auto text = _buildText(&textNode, xmlSpace, nullptr, child);
+            bool bold;
+            auto text = _buildText(&textNode, xmlSpace, nullptr, child, bold);
             if (text) {
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
                 _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
-                _applyTextFill(ctx, child->style, text, vBox);
+                _applyTextFill(ctx, child->style, text, vBox, bold);
                 if (child->style->hidden) text->opacity(0);
                 scene->add(_applyEffects(ctx, text, child, vBox, svgPath, _nodeTransform(child, vBox)));
             }
@@ -1569,13 +1615,14 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         xmlSpace = n->xmlSpace;
     if (xmlSpace == SvgXmlSpace::None) xmlSpace = SvgXmlSpace::Default;
 
+    bool bold;
     if (!_hasPositionedTspan(node, 0)) {
         if (node->style->hidden) return nullptr;
-        auto text = _buildText(textNode, xmlSpace, node->transform, node);
+        auto text = _buildText(textNode, xmlSpace, node->transform, node, bold);
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _applyTextFill(ctx, node->style, text, vBox);
+        _applyTextFill(ctx, node->style, text, vBox, bold);
         return _applyEffects(ctx, text, node, vBox, svgPath, _nodeTransform(node, vBox));
     }
 
@@ -1584,11 +1631,11 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
 
     Point textPos = {textNode->x, textNode->y};
 
-    if (auto text = _buildText(textNode, xmlSpace, nullptr, node)) {
+    if (auto text = _buildText(textNode, xmlSpace, nullptr, node, bold)) {
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
-        _applyTextFill(ctx, node->style, text, vBox);
+        _applyTextFill(ctx, node->style, text, vBox, bold);
         if (node->style->hidden) text->opacity(0);
         scene->add(text);
     }
