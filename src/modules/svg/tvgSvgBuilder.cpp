@@ -278,7 +278,7 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
         node = child;
     }
 
-    if (!_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
+    if (!node->style->display || !_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
         *clipped = nullptr;
         return false;
     }
@@ -344,6 +344,7 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
     Paint* unionRegion = nullptr;
     Scene* scene = nullptr;
     for (auto& p : clipNode->child) {
+        if (!p->style->display) continue;
         auto child = Shape::gen();
         Paint* clipped = nullptr;
         if (!_appendClipChild(ctx, p, child, vBox, svgPath, &clipped)) {
@@ -1137,7 +1138,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
         return;
     }
     for (auto child : node->child) {
-        if (child->type != SvgNodeType::Tspan) continue;
+        if (child->type != SvgNodeType::Tspan || !child->style->display) continue;
 
         auto textNode = child->node.text;
         if (textNode.text) {
@@ -1253,6 +1254,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     }
 
     for (auto child : node->child) {
+        if (!child->style->display) continue;
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) continue;
         if (_isGroupType(child->type)) {
@@ -1279,7 +1281,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
 
 static Paint* _buildPatternChild(SvgParserContext& ctx, SvgNode* child, const Box& vBox, const string& svgPath)
 {
-    if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) return nullptr;
+    if (!child->style->display || child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) return nullptr;
     if (_isGroupType(child->type)) {
         if (child->type == SvgNodeType::Use) return _useBuildHelper(ctx, child, vBox, svgPath, 0);
         if (child->type != SvgNodeType::Symbol) return _sceneBuildHelper(ctx, child, vBox, svgPath, false, 0);

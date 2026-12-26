@@ -839,6 +839,16 @@ static SvgXmlSpace _toXmlSpace(const char* str)
     return SvgXmlSpace::None;
 }
 
+// The language of the user is unknown, English is assumed.
+static bool _matchesLanguage(const char* value)
+{
+    for (; value; value = strchr(value, ',')) {
+        value = svgUtilSkipWhiteSpace(svgSkipWhiteSpaceAndComma(value), nullptr);
+        if (!strncasecmp(value, "en", 2) && !isalnum((unsigned char)value[2])) return true;
+    }
+    return false;
+}
+
 static const char* _findImportant(const char* value)
 {
     auto ptr = strrchr(value, '!');
@@ -858,6 +868,14 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
 
+    if (!style && STR_AS(key, "systemLanguage")) {
+        node->excluded |= !_matchesLanguage(value);
+        return true;
+    }
+    if (!style && STR_AS(key, "requiredExtensions")) {
+        node->excluded = true;
+        return true;
+    }
     if (!style && STR_AS(key, "transform")) {
         if (!(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
         return true;
@@ -1906,6 +1924,8 @@ static constexpr struct
 } groupTags[] = {
     {"defs", sizeof("defs"), _createDefsNode},
     {"g", sizeof("g"), _createGNode},
+    {"a", sizeof("a"), _createGNode},
+    {"switch", sizeof("switch"), _createGNode},
     {"svg", sizeof("svg"), _createSvgNode},
     {"mask", sizeof("mask"), _createMaskNode},
     {"clipPath", sizeof("clipPath"), _createClipPathNode},
@@ -2621,6 +2641,7 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
         to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
         *to->transform = *from->transform;
     }
+    to->excluded = from->excluded;
     //Copy style attribute
     auto style = to->style;
     *style = *from->style;
@@ -2820,7 +2841,7 @@ static void _spliceTspanClose(SvgParserContext* ctx)
     bool unpositioned = (t.x == FLT_MAX && t.y == FLT_MAX && t.dx == 0.0f && t.dy == 0.0f);
     bool noOverride = (t.fontSize <= 0.0f && !t.fontFamily && cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
 
-    auto splice = t.text && unpositioned && noOverride && cur->parent && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
+    auto splice = t.text && unpositioned && noOverride && !cur->excluded && cur->parent && (cur->parent->type == SvgNodeType::Text || cur->parent->type == SvgNodeType::Tspan) && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
 
     if (splice) {
         auto& parentText = cur->parent->node.text;
@@ -2835,7 +2856,7 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
 {
     char tagName[20] = "";
     auto sz = _svgLoaderParserXmlTagName(content, tagName, sizeof(tagName));
-    if (sz < 0) return;
+    if (sz < 0 || (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a"))) return;
 
     if (ctx->gradientStack.count > 0 && !ctx->gradientStack.last()) {
         ctx->gradientStack.pop();
@@ -2843,11 +2864,18 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     }
 
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
-        if (!strncmp(tagName, groupTags[i].tag, sz)) {
+        if (STR_AS(tagName, groupTags[i].tag)) {
             if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Viewport) {
                 auto& view = ctx->stack.last()->node.symbol;
                 ctx->parser->global.w = view.parentW;
                 ctx->parser->global.h = view.parentH;
+            }
+            if (STR_AS(tagName, "switch") && !ctx->stack.empty()) {
+                auto selected = false;
+                for (auto& p : ctx->stack.last()->child) {
+                    p->excluded |= selected;
+                    selected |= !p->excluded;
+                }
             }
             if (STR_AS(tagName, "style")) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
@@ -2856,7 +2884,7 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     }
 
     for (unsigned int i = 0; i < sizeof(gradientTags) / sizeof(gradientTags[0]); i++) {
-        if (!strncmp(tagName, gradientTags[i].tag, sz)) {
+        if (STR_AS(tagName, gradientTags[i].tag)) {
             ctx->gradientStack.pop();
             break;
         }
@@ -2868,7 +2896,7 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     }
 
     for (unsigned int i = 0; i < sizeof(graphicsTags) / sizeof(graphicsTags[0]); i++) {
-        if (!strncmp(tagName, graphicsTags[i].tag, sz)) {
+        if (STR_AS(tagName, graphicsTags[i].tag)) {
             ctx->currentGraphicsNode = nullptr;
             if (!strncmp(tagName, "text", 4)) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
@@ -2962,6 +2990,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         return;
     }
 
+    if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a")) return;
     // The header pass already parsed and pushed the outermost SVG.
     if (content == ctx->doc->tag) return;
 
@@ -3259,6 +3288,7 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
         node->style->wordSpacing *= _findEmBaseFontSize(node);
         node->style->wordSpacingRelative = false;
     }
+    if (node->excluded) node->style->display = false;
     for (auto& p : node->child) {
         _updateStyle(p, node->style);
     }
