@@ -509,18 +509,13 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
     do {
         auto sep = (const char*)memchr(buf, ':', end - buf);
         auto next = (const char*)memchr(buf, ';', end - buf);
+        for (auto p = buf; next && (p = (const char*)memchr(p, '(', next - p));) {
+            p = (const char*)memchr(p, ')', end - p);
+            if (!p) break;
+            if (p > next) next = (const char*)memchr(p, ';', end - p);
+        }
         if (!sep) sep = end;
         if (!next) next = end;
-        auto src = buf;
-        while (sep - src >= 3 && memcmp(src, "src", 3)) ++src;
-        if (sep - src < 3) src = sep;
-
-        if (sep < end && next < end && src < sep) {  // src tag from css font-face contains extra semicolon
-            if (next + 1 < end) {
-                next = (const char*)memchr(next + 1, ';', end - next - 1);
-                if (!next) next = end;
-            } else break;
-        }
 
         key[0] = '\0';
         val[0] = '\0';
