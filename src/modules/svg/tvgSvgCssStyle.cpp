@@ -176,7 +176,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
 
 static void _applyRule(SvgNode* to, const SvgNode* from)
 {
-    if (_cascade(to->style, from->style, SvgStyleFlags::Filter)) _replaceOrClearUrl(&to->style->filter.url, from->style->filter.url);
+    if (_cascade(to->style, from->style, SvgStyleFlags::Filter)) to->style->filter = from->style->filter;
     if (_cascade(to->style, from->style, SvgStyleFlags::TransformOrigin)) to->style->origin = from->style->origin;
     //Copy matrix attribute
     if (from->transform && _cascade(to->style, from->style, SvgStyleFlags::Transform)) {

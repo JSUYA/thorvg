@@ -434,7 +434,8 @@ enum struct SvgFilterEffect : uint8_t
     Fill,
     Opacity,
     Blend,
-    Merge
+    Merge,
+    Reference
 };
 
 // Positive inputs are the ordinals of the preceding primitives.
@@ -458,6 +459,7 @@ struct SvgGaussianBlurNode
     uint8_t opacity;
     bool isPercentage[4];
     bool hasBox[4];
+    bool curColor;
     bool edgeModeWrap;
 };
 
@@ -581,7 +583,13 @@ struct SvgStyleStroke
 
 struct SvgFilter
 {
-    char *url;
+    uint32_t first, count;  // the range of SvgParserContext::filterFunctions
+};
+
+struct SvgFilterFunction
+{
+    SvgGaussianBlurNode effect;
+    char* url;
     SvgNode* node;
 };
 
@@ -749,6 +757,7 @@ struct SvgParserContext
     Array<SvgNode*> stack;
     Array<SvgStyleGradient*> gradients;
     Array<SvgStyleGradient*> gradientStack; //For stops
+    Array<SvgFilterFunction> filterFunctions;
     Array<char*> images;        //embedded images
     Array<FontFace> fonts;
 

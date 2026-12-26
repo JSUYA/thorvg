@@ -512,7 +512,7 @@ static uint32_t _paintCount(const Paint* paint)
 
 static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgGaussianBlurNode& gauss)
 {
-    auto userSpace = source.filter->node.filter.primitiveUserSpace;
+    auto userSpace = !source.filter || source.filter->node.filter.primitiveUserSpace;
     auto w = userSpace ? 1.0f : source.bbox.w;
     auto h = userSpace ? 1.0f : source.bbox.h;
     auto& m = source.transform;
@@ -665,17 +665,14 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
     return scene;
 }
 
-static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
+static Paint* _applyFilterNode(SvgFilterSource& source, Paint* paint, const SvgNode* node)
 {
-    auto filterNode = node->style->filter.node;
-    if (!filterNode || (!filterNode->node.filter.results.empty() && filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported)) return paint;
+    auto& filter = node->node.filter;
+    source.filter = node;
+    source.paint = paint;
+    source.count = 0;
+    source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, source.view) : _objectBoundingBox(filter.box, source.bbox);
 
-    SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
-    auto opacity = paint->opacity();
-    paint->opacity(255);
-
-    auto& filter = filterNode->node.filter;
-    source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
     auto region = source.region;
     auto scene = filter.results.empty() ? nullptr : _filterResult(source, filter.results.last().output, region, 0);
     if (!scene) {
@@ -686,8 +683,41 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
         paint->visible(false);
         scene->add(paint);
     }
-    scene->clip(_rectClip(region, transform));
-    return opacity < 255 ? _groupOpacity(scene, opacity) : scene;
+    scene->clip(_rectClip(region, source.transform));
+    return scene;
+}
+
+static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
+{
+    auto& filter = node->style->filter;
+    if (!filter.count) return paint;
+    auto functions = ctx.filterFunctions.data + filter.first;
+    for (uint32_t i = 0; i < filter.count; ++i) {
+        if (functions[i].effect.type != SvgFilterEffect::Reference) continue;
+        if (!functions[i].node) return paint;
+        auto& results = functions[i].node->node.filter.results;
+        if (!results.empty() && results.last().output == SvgFilterInput::Unsupported) return paint;
+    }
+
+    SvgFilterSource source = {nullptr, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
+    auto opacity = paint->opacity();
+    paint->opacity(255);
+    for (uint32_t i = 0; i < filter.count; ++i) {
+        auto& effect = functions[i].effect;
+        if (effect.type == SvgFilterEffect::Reference) {
+            paint = _applyFilterNode(source, paint, functions[i].node);
+        } else if (effect.type == SvgFilterEffect::Opacity) {
+            paint = _groupOpacity(paint, effect.opacity);
+        } else {
+            auto scene = Scene::gen();
+            scene->add(paint);
+            source.filter = nullptr;
+            if (effect.curColor) effect.color = node->style->color;
+            _applyEffect(source, scene, effect);
+            paint = scene;
+        }
+    }
+    return opacity < 255 ? _groupOpacity(paint, opacity) : paint;
 }
 
 static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath, const Matrix& transform)

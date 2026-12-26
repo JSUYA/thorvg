@@ -694,14 +694,37 @@ static void _handleStopOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* no
     node->style->stopOpacity = _toOpacity(value);
 }
 
-static void _handleFilterAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+static void _handleFilterAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    auto style = node->style;
-    int len = strlen(value);
-    if (len >= 3 && !strncmp(value, "url", 3)) {
-        if (style->filter.url) tvg::free(style->filter.url);
-        style->filter.url = svgParseUrlId((const char*)(value + 3));
+    auto& functions = ctx->filterFunctions;
+    auto first = functions.count;
+    if (STR_AS(value, "none")) value += 4;
+    else if (!*value) return;
+    for (value = svgUtilSkipWhiteSpace(value, nullptr); *value; value = svgUtilSkipWhiteSpace(value, nullptr)) {
+        SvgFilterFunction function = {};
+        auto& type = function.effect.type;
+        if (!strncasecmp(value, "url(", 4)) type = SvgFilterEffect::Reference;
+        else if (!strncasecmp(value, "drop-shadow(", 12)) type = SvgFilterEffect::DropShadow;
+        else if (!strncasecmp(value, "opacity(", 8)) type = SvgFilterEffect::Opacity;
+        else if (strncasecmp(value, "blur(", 5)) break;
+        value = strchr(value, '(') + 1;
+        auto end = value;
+        for (auto depth = 1; *end; ++end) {
+            if (*end == '(') ++depth;
+            else if (*end == ')' && --depth == 0) break;
+        }
+        if (!*end) break;
+        if (type == SvgFilterEffect::Reference) function.url = svgParseUrlId(value - 1);
+        else {
+            auto args = tvg::duplicate(value, end - value);
+            auto valid = svgParseFilterFunction(args, _findEmBaseFontSize(node), function.effect);
+            tvg::free(args);
+            if (!valid) break;
+        }
+        functions.push(function);
+        value = end + 1;
     }
+    if (!*value) node->style->filter = {first, functions.count - first};
 }
 
 static void _handleMaskTypeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -2875,7 +2898,6 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
     style->stroke.paint.url = duplicate(style->stroke.paint.url);
     style->clipPath.url = duplicate(style->clipPath.url);
     style->mask.url = duplicate(style->mask.url);
-    style->filter.url = duplicate(style->filter.url);
 
     //Copy node attribute
     switch (from->type) {
@@ -3313,10 +3335,9 @@ static void _free(SvgStyleProperty* style)
 {
     if (!style) return;
 
-    //style->clipPath.node/mask.node/filter.node has only the addresses of node. Therefore, node is released from _freeNode.
+    // style->clipPath.node/mask.node has only the addresses of node. Therefore, node is released from _freeNode.
     tvg::free(style->clipPath.url);
     tvg::free(style->mask.url);
-    tvg::free(style->filter.url);
     tvg::free(style->cssClass);
 
     if (style->fill.paint.gradient) {
@@ -3507,7 +3528,8 @@ static void _resetClipText(SvgNode* node)
             style->fill.paint = {};
             style->fill.paint.color = {255, 255, 255, 255};
             style->fill.opacity = style->opacity = 255;
-            style->mask.node = style->filter.node = nullptr;
+            style->mask.node = nullptr;
+            style->filter.count = 0;
         }
         _resetClipText(child);
     }
@@ -3616,7 +3638,6 @@ static void _updateComposite(SvgNode* node, SvgNode* root, SvgNode* defs)
     auto style = node->style;
     style->clipPath.node = _resolveUrl(style->clipPath.url, SvgNodeType::ClipPath, root, defs);
     style->mask.node = _resolveUrl(style->mask.url, SvgNodeType::Mask, root, defs);
-    style->filter.node = _resolveUrl(style->filter.url, SvgNodeType::Filter, root, defs);
 
     for (auto& child : node->child) {
         _updateComposite(child, root, defs);
@@ -3710,6 +3731,8 @@ void SvgLoader::run(unsigned tid)
 
                 _updateComposite(ctx.doc, ctx.doc, defs);
                 if (defs) _updateComposite(defs, ctx.doc, defs);
+                for (auto& p : ctx.filterFunctions)
+                    p.node = _resolveUrl(p.url, SvgNodeType::Filter, ctx.doc, defs);
 
                 _updateStyle(ctx.doc, nullptr);
                 if (defs) _updateStyle(defs, ctx.doc->style);
@@ -3755,6 +3778,9 @@ void SvgParserContext::clear(bool all)
     }
     gradients.reset();
     gradientStack.reset();
+    for (auto& p : filterFunctions)
+        tvg::free(p.url);
+    filterFunctions.reset();
     while (auto pair = cloneNodes.front()) {
         tvg::free(pair->id);
         tvg::free(pair);
