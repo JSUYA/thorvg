@@ -3671,6 +3671,7 @@ static void _resetClipText(SvgNode* node)
             style->fill.paint = {};
             style->fill.paint.color = {255, 255, 255, 255};
             style->fill.opacity = style->opacity = 255;
+            style->stroke.width = 0.0f;
             style->mask.node = nullptr;
             style->filter.count = 0;
         }

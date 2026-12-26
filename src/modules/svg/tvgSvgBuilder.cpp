@@ -823,15 +823,12 @@ static Fill* _applyGradient(SvgParserContext& ctx, Paint* target, SvgStyleGradie
     return fill;
 }
 
-static void _applyDash(const SvgDash& dash, Shape* vg)
+static void _applyDash(const SvgDash& dash, Shape* vg, float scale = 1.0f)
 {
-    if (dash.array.empty() || !(dash.pathLength > 0.0f)) {
-        vg->strokeDash(dash.array.data, dash.array.count, dash.offset);
-        return;
-    }
+    if (dash.array.empty()) return;
 
     auto& path = to<ShapeImpl>(vg)->rs.path;
-    auto scale = tvg::length(path.cmds.data, path.cmds.count, path.pts.data, path.pts.count, true) / dash.pathLength;
+    if (dash.pathLength > 0.0f) scale = tvg::length(path.cmds.data, path.cmds.count, path.pts.data, path.pts.count, true) / dash.pathLength;
     Array<float> array(dash.array.count);
     for (auto& p : dash.array)
         array.push(p * scale);
@@ -1338,8 +1335,36 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
+// Text::outline() covers a solid color only, thus use the stroke of the glyph shape which is in the font units.
+static void _applyTextStroke(SvgParserContext& ctx, const SvgStyleProperty* style, const SvgPaint& paint, Text* text, const Box& bbox)
+{
+    auto impl = to<TextImpl>(text);
+    if (!impl->load()) return;
+
+    auto shape = impl->shape;
+    auto scale = impl->fm.scale;
+    auto& stroke = style->stroke;
+    shape->strokeWidth(stroke.width * scale);
+    shape->strokeCap(stroke.cap);
+    shape->strokeJoin(stroke.join);
+    shape->strokeMiterlimit(stroke.miterlimit);
+    shape->order(style->paintOrder.strokeFirst);
+    _applyDash(stroke.dash, shape, scale);
+
+    if (paint.gradient) {
+        if (auto fill = _applyGradient(ctx, text, paint.gradient, bbox, stroke.opacity)) {
+            shape->strokeFill(fill);
+            return;
+        }
+    }
+    auto& color = paint.curColor ? style->color : paint.color;
+    shape->strokeFill(color.r, color.g, color.b, MULTIPLY(stroke.opacity, color.a));
+}
+
 static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox, const Box& bbox, bool bold)
 {
+    auto outline = _contextPaint(ctx.context, style->stroke.paint);
+    auto stroke = !outline.none && !outline.pattern && style->stroke.width > 0.0f;
     // If fill property is nullptr then do nothing
     auto paint = _contextPaint(ctx.context, style->fill.paint);
     if (paint.none) {
@@ -1347,17 +1372,16 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
     } else if (paint.gradient) {
         // Text::fill() scales the points to the font units, but not those of a duplicate, thus fill the glyph shape without it
         to<ShapeImpl>(to<TextImpl>(text)->shape)->rs.fill = _applyGradient(ctx, text, paint.gradient, paint.gradient->userSpace ? vBox : bbox, style->fill.opacity);
-    } else if (paint.url) {
-        //TODO: Apply the color pointed by url
-        TVGLOG("SVG", "The fill's url not supported.");
-    } else {
+    } else if (!paint.pattern) {
         const auto& color = paint.curColor ? style->color : paint.color;
-        if (!bold && style->fontWeight >= SvgFontWeight::Weight600) {
+        auto opacity = MULTIPLY(style->fill.opacity, color.a);
+        if (!stroke && !bold && style->fontWeight >= SvgFontWeight::Weight600) {
             text->fill(color.r, color.g, color.b);
             text->outline(style->fontSize * 0.03f, color.r, color.g, color.b);
-            text->opacity(style->fill.opacity);
-        } else to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, style->fill.opacity);
+            text->opacity(opacity);
+        } else to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, opacity);
     }
+    if (stroke) _applyTextStroke(ctx, style, outline, text, outline.gradient && outline.gradient->userSpace ? vBox : bbox);
     if (style->hidden) text->opacity(0);
 }
 
@@ -1614,7 +1638,8 @@ static Paint* _buildTextRuns(SvgParserContext& ctx, const SvgNode* node, const B
     if (layout.current == begin && node->child.empty()) return nullptr;
 
     Paint* paint;
-    if (layout.current == begin + 1 && node->child.empty()) {
+    auto overlapped = node->style->opacity < 255 && !node->style->stroke.paint.none;
+    if (layout.current == begin + 1 && node->child.empty() && !overlapped) {
         paint = layout.runs[begin].text;
         paint->opacity(MULTIPLY(paint->opacity(), node->style->opacity));
     } else {
