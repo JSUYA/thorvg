@@ -687,6 +687,11 @@ static void _handleMaskTypeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node,
     node->node.mask.type = _toMaskType(value);
 }
 
+static void _handleVisibilityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->hidden = STR_AS(value, "hidden") || STR_AS(value, "collapse");
+}
+
 static void _handleDisplayAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     //TODO : The display attribute can have various values as well as "none".
@@ -828,6 +833,7 @@ static constexpr struct
     STYLE_DEF(clip-path, ClipPath, SvgStyleFlags::ClipPath),
     STYLE_DEF(mask, Mask, SvgStyleFlags::Mask),
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
+    STYLE_DEF(visibility, Visibility, SvgStyleFlags::Visibility),
     STYLE_DEF(display, Display, SvgStyleFlags::Display),
     STYLE_DEF(paint-order, PaintOrder, SvgStyleFlags::PaintOrder),
     STYLE_DEF(stop-color, StopColor, SvgStyleFlags::StopColor),
@@ -2616,6 +2622,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->color = parent->color;
         child->curColorSet = parent->curColorSet;
     }
+    if (!(child->flags & SvgStyleFlags::Visibility)) child->hidden = parent->hidden;
     if (!(child->flags & SvgStyleFlags::PaintOrder)) child->paintOrder = parent->paintOrder;
 
     //Fill

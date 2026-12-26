@@ -291,7 +291,7 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
         node = child;
     }
 
-    if (!node->style->display || !_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
+    if (!node->style->display || node->style->hidden || !_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
         *clipped = nullptr;
         return false;
     }
@@ -1190,6 +1190,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
                 _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
                 _applyTextFill(child->style, text, textNode, vBox, ctx.parser->global);
+                if (child->style->hidden) text->opacity(0);
                 auto paint = _applyFilter(ctx, text, child, vBox, svgPath);
                 paint = _applyComposition(ctx, paint, child, vBox, svgPath);
                 paint = _applyBlend(paint, child);
@@ -1211,6 +1212,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     if (xmlSpace == SvgXmlSpace::None) xmlSpace = SvgXmlSpace::Default;
 
     if (!_hasPositionedTspan(node, 0)) {
+        if (node->style->hidden) return nullptr;
         auto text = _buildText(textNode, xmlSpace, node->transform, _effectiveBaseline(node->style));
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
@@ -1231,6 +1233,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
         _applyTextFill(node->style, text, *textNode, vBox, ctx.parser->global);
+        if (node->style->hidden) text->opacity(0);
         scene->add(text);
     }
 
@@ -1292,6 +1295,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, viewBox, svgPath);
         }
         if (paint) {
+            if (child->style->hidden && !_isGroupType(child->type) && child->type != SvgNodeType::Text) paint->opacity(0);
             // TODO: enable this only when accessible is enabled at thorvg v2 (for backward compat)
             if (child->id) {
                 paint->id = djb2Encode(child->id);
@@ -1313,6 +1317,7 @@ static Paint* _buildPatternChild(SvgParserContext& ctx, SvgNode* child, const Bo
         if (child->type != SvgNodeType::Symbol) return _sceneBuildHelper(ctx, child, vBox, svgPath, false, 0);
         return nullptr;
     }
+    if (child->style->hidden && child->type != SvgNodeType::Text) return nullptr;
     if (child->type == SvgNodeType::Image) return _imageBuildHelper(ctx, child, vBox, svgPath);
     if (child->type == SvgNodeType::Text) return _textBuildHelper(ctx, child, vBox, svgPath);
     if (child->type == SvgNodeType::Mask) return nullptr;
