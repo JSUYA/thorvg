@@ -2143,6 +2143,9 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
+    } else if (STR_AS(key, "color")) {
+        RGBA c = {0, 0, 0, 255};
+        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2158,9 +2161,19 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     return true;
 }
 
+static RGBA _findLatestColor(const SvgParserContext* ctx)
+{
+    for (auto i = ctx->stack.count; i > 0; --i) {
+        auto style = ctx->stack[i - 1]->style;
+        if (style->curColorSet) return style->color;
+    }
+    return {0, 0, 0, 255};
+}
+
 static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char* buf, unsigned bufLength)
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
+    grad->color = _findLatestColor(ctx);
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2190,17 +2203,6 @@ static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char
     return ctx->parser->styleGrad;
 }
 
-static tvg::RGBA* _findLatestColor(const SvgParserContext* ctx)
-{
-    auto parent = ctx->stack.count > 0 ? ctx->stack.last() : ctx->doc;
-
-    while (parent != nullptr) {
-        if (parent->style->curColorSet) return &parent->style->color;
-        parent = parent->parent;
-    }
-    return nullptr;
-}
-
 
 static bool _attrParseStopsStyle(void* data, const char* key, const char* value)
 {
@@ -2212,11 +2214,10 @@ static bool _attrParseStopsStyle(void* data, const char* key, const char* value)
         ctx->parser->flags = (ctx->parser->flags | SvgStopStyleFlags::StopOpacity);
     } else if (STR_AS(key, "stop-color")) {
         if (STR_AS(value, "currentColor")) {
-            if (auto latestColor = _findLatestColor(ctx)) {
-                stop->r = latestColor->r;
-                stop->g = latestColor->g;
-                stop->b = latestColor->b;
-            }
+            auto& color = ctx->gradientStack.last()->color;
+            stop->r = color.r;
+            stop->g = color.g;
+            stop->b = color.b;
         } else if (svgParseColor(value, stop->r, stop->g, stop->b, nullptr)) {
             ctx->parser->flags = (ctx->parser->flags | SvgStopStyleFlags::StopColor);
         }
@@ -2241,11 +2242,10 @@ static bool _attrParseStops(void* data, const char* key, const char* value)
         }
     } else if (STR_AS(key, "stop-color")) {
         if (STR_AS(value, "currentColor")) {
-            if (auto latestColor = _findLatestColor(ctx)) {
-                stop->r = latestColor->r;
-                stop->g = latestColor->g;
-                stop->b = latestColor->b;
-            }
+            auto& color = ctx->gradientStack.last()->color;
+            stop->r = color.r;
+            stop->g = color.g;
+            stop->b = color.b;
         } else if (!(ctx->parser->flags & SvgStopStyleFlags::StopColor)) {
             svgParseColor(value, stop->r, stop->g, stop->b, nullptr);
         }
@@ -2408,6 +2408,9 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
+    } else if (STR_AS(key, "color")) {
+        RGBA c = {0, 0, 0, 255};
+        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2426,6 +2429,7 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
 static SvgStyleGradient* _createLinearGradient(SvgParserContext* ctx, const char* buf, unsigned bufLength)
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
+    grad->color = _findLatestColor(ctx);
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2524,20 +2528,19 @@ static void _inheritGradient(SvgParserContext* ctx, SvgStyleGradient* to, SvgSty
             }
 
             //GradUnits not set directly, coord set
-            if (!gradUnitSet && coordSet) {
-                radialTags[i].tagRecalc(ctx, &to->radial, to->userSpace);
-                //If fx and fy are not set, set cx and cy.
-                if (STR_AS(radialTags[i].tag, "cx") && !(to->flags & SvgGradientFlags::Fx)) to->radial.fx = to->radial.cx;
-                if (STR_AS(radialTags[i].tag, "cy") && !(to->flags & SvgGradientFlags::Fy)) to->radial.fy = to->radial.cy;
-            }
+            if (!gradUnitSet && coordSet) radialTags[i].tagRecalc(ctx, &to->radial, to->userSpace);
             //GradUnits set, coord not set directly
             if (to->userSpace == from->userSpace) continue;
-            if (gradUnitSet && !coordSet) {
-                //If fx and fx are not set, do not call recalc.
-                if (STR_AS(radialTags[i].tag, "fx") && !(to->flags & SvgGradientFlags::Fx)) continue;
-                if (STR_AS(radialTags[i].tag, "fy") && !(to->flags & SvgGradientFlags::Fy)) continue;
-                radialTags[i].tagInheritedRecalc(ctx, &to->radial, to->userSpace);
-            }
+            if (gradUnitSet && !coordSet) radialTags[i].tagInheritedRecalc(ctx, &to->radial, to->userSpace);
+        }
+        // If fx and fy are not set, set cx and cy.
+        if (!(to->flags & SvgGradientFlags::Fx)) {
+            to->radial.fx = to->radial.cx;
+            to->radial.isFxPercentage = to->radial.isCxPercentage;
+        }
+        if (!(to->flags & SvgGradientFlags::Fy)) {
+            to->radial.fy = to->radial.cy;
+            to->radial.isFyPercentage = to->radial.isCyPercentage;
         }
     }
 
@@ -3368,19 +3371,15 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
 {
     auto duplicate = [&](SvgParserContext* ctx, Array<SvgStyleGradient*>* gradients, const char* id) -> SvgStyleGradient* {
         SvgStyleGradient* result = nullptr;
-
-        for (auto& p : *gradients) {
-            if (p->id && STR_AS(p->id, id)) {
-                result = _cloneGradient(p);
+        for (auto depth = 0; id && depth < 64; ++depth) {
+            auto ref = id;
+            id = nullptr;
+            for (auto p : *gradients) {
+                if (!p->id || !STR_AS(p->id, ref)) continue;
+                if (result) _inheritGradient(ctx, result, p);
+                else result = _cloneGradient(p);
+                id = p->ref;
                 break;
-            }
-        }
-        if (result && result->ref) {
-            for (auto& p : *gradients) {
-                if (p->id && STR_AS(p->id, result->ref)) {
-                    _inheritGradient(ctx, result, p);
-                    break;
-                }
             }
         }
         return result;
