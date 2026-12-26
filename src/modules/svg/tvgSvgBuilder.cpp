@@ -1490,27 +1490,19 @@ static Text* _buildText(const char* utf8, const Point& pos, const SvgNode* node,
     return text;
 }
 
-static float _applySpacing(Text* text, const SvgNode* node, float& last)
+static float _applySpacing(Text* text, float letterSpacing, float& last)
 {
-    auto spacing = 0.0f;
-    auto gap = 0.0f;
     GlyphMetrics gm = {};
-    for (auto utf8 = text->text(); utf8 && *utf8;) {
-        auto next = node->style->letterSpacing + (*utf8 == ' ' ? node->style->wordSpacing : 0.0f);
-        if (text->metrics(utf8, gm, &utf8) == Result::Success) {
-            spacing += gap;
-            gap = next;
-            continue;
-        }
-        do {
-            ++utf8;
-        } while ((*utf8 & 0xc0) == 0x80);
+    auto utf8 = text->text();
+    for (auto p = utf8 + strlen(utf8); p > utf8;) {
+        if ((*--p & 0xc0) != 0x80 && text->metrics(p, gm) == Result::Success) break;
     }
 
     last = gm.advance;
     auto impl = to<TextImpl>(text);
-    if (!impl->load()) return 0.0f;
+    if (!impl->load() || impl->fm.length == 0) return 0.0f;
     auto advance = impl->fm.size.x / impl->fm.scale;
+    auto spacing = letterSpacing * (impl->fm.length - 1);
 
     // Text::spacing() scales advances, so match the origin of the last glyph.
     auto origin = advance - gm.advance;
@@ -1551,23 +1543,29 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
     }
     auto run = node->node.text;
     _resolvePercentage(&run.x, run.isPercentage, 5, vBox);
-    auto hasText = run.text && *run.text;
-    if (hasText || !node->child.empty()) {
+    if ((run.text && *run.text) || !node->child.empty()) {
         if (run.x != FLT_MAX || run.y != FLT_MAX) layout.anchor();
         if (run.x != FLT_MAX) layout.pos.x = run.x;
         if (run.y != FLT_MAX) layout.pos.y = run.y;
         layout.pos += Point{run.dx, run.dy};
     }
+    auto style = node->style;
     auto first = layout.runs.count;
     auto begin = layout.pos.x;
-    if (hasText) {
+    for (auto word = run.text; word && *word;) {
+        auto space = style->wordSpacing != 0.0f ? strchr(word, ' ') : nullptr;
+        auto next = space ? space + 1 : word + strlen(word);
+        auto end = *next;
+        *next = '\0';
         bool bold;
-        if (auto text = _buildText(run.text, layout.pos, node, bold)) {
-            layout.pos.x += _applySpacing(text, node, layout.last);
-            layout.gap = node->style->letterSpacing;
+        if (auto text = _buildText(word, layout.pos, node, bold)) {
+            layout.pos.x += _applySpacing(text, style->letterSpacing, layout.last);
+            layout.gap = style->letterSpacing + (space ? style->wordSpacing : 0.0f);
             layout.pos.x += layout.gap;
             layout.runs.push({node, text, bold});
         }
+        *next = end;
+        word = next;
     }
     for (auto child : node->child) {
         if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, depth + 1);
