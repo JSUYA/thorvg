@@ -140,6 +140,16 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->stroke.flags |= SvgStrokeFlags::Join;
         _markCopied(to, from, SvgStyleFlags::StrokeLineJoin);
     }
+    if ((from->stroke.flags & SvgStrokeFlags::DashOffset) && _takesPrecedence(from, to, SvgStyleFlags::StrokeDashOffset, overwrite)) {
+        to->stroke.dash.offset = from->stroke.dash.offset;
+        to->stroke.flags |= SvgStrokeFlags::DashOffset;
+        _markCopied(to, from, SvgStyleFlags::StrokeDashOffset);
+    }
+    if ((from->stroke.flags & SvgStrokeFlags::Miterlimit) && _takesPrecedence(from, to, SvgStyleFlags::StrokeMiterlimit, overwrite)) {
+        to->stroke.miterlimit = from->stroke.miterlimit;
+        to->stroke.flags |= SvgStrokeFlags::Miterlimit;
+        _markCopied(to, from, SvgStyleFlags::StrokeMiterlimit);
+    }
     //Opacity
     if (((from->flags & SvgStyleFlags::Opacity) && !(keep & SvgStyleFlags::Opacity)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Opacity)) {
@@ -192,6 +202,10 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
 
 void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite)
 {
+    if ((from->style->flags & SvgStyleFlags::Filter) && _takesPrecedence(from->style, to->style, SvgStyleFlags::Filter, overwrite)) {
+        _replaceOrClearUrl(&to->style->filter.url, from->style->filter.url);
+        _markCopied(to->style, from->style, SvgStyleFlags::Filter);
+    }
     //Copy matrix attribute
     if (from->transform && _takesPrecedence(from->style, to->style, SvgStyleFlags::Transform, overwrite)) {
         if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
