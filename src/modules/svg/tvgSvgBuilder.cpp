@@ -44,7 +44,7 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
 
 static inline bool _isGroupType(SvgNodeType type)
 {
-    if (type == SvgNodeType::Doc || type == SvgNodeType::G || type == SvgNodeType::Use || type == SvgNodeType::ClipPath || type == SvgNodeType::Symbol || type == SvgNodeType::Filter) return true;
+    if (type == SvgNodeType::Doc || type == SvgNodeType::Viewport || type == SvgNodeType::G || type == SvgNodeType::Use || type == SvgNodeType::ClipPath || type == SvgNodeType::Symbol || type == SvgNodeType::Filter) return true;
     return false;
 }
 
@@ -61,6 +61,14 @@ static Box _bounds(Paint* paint)
 static Box _objectBoundingBox(const Box& ratio, const Box& bounds)
 {
     return {bounds.x + ratio.x * bounds.w, bounds.y + ratio.y * bounds.h, ratio.w * bounds.w, ratio.h * bounds.h};
+}
+
+static Shape* _rectClip(const Box& box, const Matrix& transform)
+{
+    auto clip = Shape::gen();
+    clip->appendRect(box.x, box.y, box.w, box.h);
+    clip->transform(transform);
+    return clip;
 }
 
 static inline bool _validBox(const Box& b)
@@ -863,7 +871,7 @@ static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMee
     return {sx, 0, -tvx, 0, sy, -tvy, 0, 0, 1};
 }
 
-static Matrix _symbolTransform(const SvgNode* node, const Box& vBox)
+static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
 {
     auto& symbol = node->node.use.symbol->node.symbol;
     auto width = (symbol.hasWidth ? symbol.w : vBox.w);
@@ -872,11 +880,11 @@ static Matrix _symbolTransform(const SvgNode* node, const Box& vBox)
     if (node->node.use.isHeightSet) height = node->node.use.h;
     auto vw = (symbol.hasViewBox ? symbol.vw : width);
     auto vh = (symbol.hasViewBox ? symbol.vh : height);
+    vBox = {symbol.vx, symbol.vy, vw, vh};
 
     auto mViewBox = tvg::identity();
     if ((!tvg::equal(width, vw) || !tvg::equal(height, vh)) && vw > 0 && vh > 0) {
-        Box box = {symbol.vx, symbol.vy, vw, vh};
-        mViewBox = _calculateAspectRatioMatrix(symbol.align, symbol.meetOrSlice, width, height, box);
+        mViewBox = _calculateAspectRatioMatrix(symbol.align, symbol.meetOrSlice, width, height, vBox);
     } else if (!tvg::zero(symbol.vx) || !tvg::zero(symbol.vy)) {
         mViewBox = {1, 0, -symbol.vx, 0, 1, -symbol.vy, 0, 0, 1};
     }
@@ -1214,26 +1222,46 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     if (!_isGroupType(node->type) && !mask) return nullptr;
 
     auto scene = Scene::gen();
+    auto viewBox = vBox;
     // For a Symbol node, the viewBox transformation has to be applied first - see _symbolTransform()
-    if (!mask && node->type != SvgNodeType::Symbol) {
+    if (!mask && node->type != SvgNodeType::Symbol && node->type != SvgNodeType::Viewport) {
         if (node->type == SvgNodeType::Use) {
-            scene->transform(node->node.use.symbol ? _symbolTransform(node, vBox) : _useTransform(node));
+            scene->transform(node->node.use.symbol ? _symbolTransform(node, viewBox) : _useTransform(node));
         } else if (node->transform) {
             scene->transform(*node->transform);
         }
     }
     if (!node->style->display || node->style->opacity == 0) return scene;
 
+    auto layer = scene;
+    if (node->type == SvgNodeType::Viewport) {
+        auto view = node->node.symbol;
+        if (node->parent->type == SvgNodeType::Use) {
+            auto& use = node->parent->node.use;
+            if (use.isWidthSet) view.w = use.w;
+            if (use.isHeightSet) view.h = use.h;
+        }
+        viewBox = view.hasViewBox ? Box{view.vx, view.vy, view.vw, view.vh} : Box{0, 0, view.w, view.h};
+        if (view.w <= 0 || view.h <= 0 || !_validBox(viewBox)) return scene;
+        scene->transform(node->transform * Matrix{1, 0, view.x, 0, 1, view.y, 0, 0, 1});
+        if (!view.overflowVisible) scene->clip(_rectClip({0, 0, view.w, view.h}, scene->transform()));
+        if (view.hasViewBox) {
+            layer = Scene::gen();
+            layer->transform(_calculateAspectRatioMatrix(view.align, view.meetOrSlice, view.w, view.h, viewBox));
+            scene->add(layer);
+        }
+    }
+
     for (auto child : node->child) {
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) continue;
         if (_isGroupType(child->type)) {
-            if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, vBox, svgPath, depth + 1);
-            else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, vBox, svgPath, false, depth + 1);
+            if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, viewBox, svgPath, depth + 1);
+            else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, viewBox, svgPath, false, depth + 1);
         } else {
-            if (child->type == SvgNodeType::Image) paint = _imageBuildHelper(ctx, child, vBox, svgPath);
-            else if (child->type == SvgNodeType::Text) paint = _textBuildHelper(ctx, child, vBox, svgPath);
-            else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, vBox, svgPath);
+            if (child->type == SvgNodeType::Image) paint = _imageBuildHelper(ctx, child, viewBox, svgPath);
+            else if (child->type == SvgNodeType::Text) paint = _textBuildHelper(ctx, child, viewBox, svgPath);
+            else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, viewBox, svgPath);
         }
         if (paint) {
             // TODO: enable this only when accessible is enabled at thorvg v2 (for backward compat)
@@ -1241,7 +1269,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
                 paint->id = djb2Encode(child->id);
                 if (ctx.accessible) ctx.access.push({paint->id, paint, tvg::duplicate(child->id)});
             }
-            scene->add(paint);
+            layer->add(paint);
         }
     }
     scene->opacity(node->style->opacity);
@@ -1482,6 +1510,14 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
     auto clippingLayer = Scene::gen();
     clippingLayer->clip(viewBoxClip);
     if (docNode) {
+        if (ctx.doc->id) {
+            docNode->id = djb2Encode(ctx.doc->id);
+            if (ctx.accessible) ctx.access.push({docNode->id, docNode, tvg::duplicate(ctx.doc->id)});
+        }
+        // The clip and mask of a paint are not affected by its own transform.
+        auto content = Scene::gen();
+        content->add(docNode);
+        docNode = content;
         if (!tvg::equal(w, vBox.w) || !tvg::equal(h, vBox.h)) {
             Matrix m = _calculateAspectRatioMatrix(align, meetOrSlice, w, h, vBox);
             docNode->transform(m);

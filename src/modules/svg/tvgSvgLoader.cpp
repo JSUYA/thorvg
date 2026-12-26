@@ -405,7 +405,9 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
     SvgNode* node = ctx->parser->node;
     SvgDocNode* doc = &(node->node.doc);
 
-    if (STR_AS(key, "width")) {
+    if (STR_AS(key, "id")) _copyId(&node->id, value);
+    else if (STR_AS(key, "class")) _copyId(&node->style->cssClass, value);
+    else if (STR_AS(key, "width")) {
         doc->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
         if (strpbrk(value, "%vV") && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::WidthInPercent);
@@ -1028,7 +1030,9 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
     auto node = ctx->parser->node;
     auto symbol = &node->node.symbol;
 
-    if (STR_AS(key, "viewBox")) {
+    if (STR_AS(key, "x")) symbol->x = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
+    else if (STR_AS(key, "y")) symbol->y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
+    else if (STR_AS(key, "viewBox")) {
         if (!svgParseNumber(&value, nullptr, &symbol->vx) || !svgParseNumber(&value, nullptr, &symbol->vy)) return false;
         if (!svgParseNumber(&value, nullptr, &symbol->vw) || !svgParseNumber(&value, nullptr, &symbol->vh)) return false;
         symbol->hasViewBox = true;
@@ -1041,7 +1045,7 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
     } else if (STR_AS(key, "preserveAspectRatio")) {
         _parseAspectRatio(&value, &symbol->align, &symbol->meetOrSlice);
     } else if (STR_AS(key, "overflow")) {
-        if (STR_AS(value, "visible")) symbol->overflowVisible = true;
+        if (STR_AS(value, "visible") || STR_AS(value, "auto")) symbol->overflowVisible = true;
     } else {
         return _attrParseGNode(data, key, value);
     }
@@ -1712,11 +1716,10 @@ static SvgNode* _findNodeById(SvgNode *node, const char* id)
     return nullptr;
 }
 
-
-static SvgNode* _findParentById(SvgNode* node, char* id, SvgNode* doc)
+static SvgNode* _findParentById(SvgNode* node, char* id)
 {
     SvgNode *parent = node->parent;
-    while (parent != nullptr && parent != doc) {
+    while (parent) {
         if (parent->id && STR_AS(parent->id, id)) {
             return parent;
         }
@@ -2630,6 +2633,10 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
 
     //Copy node attribute
     switch (from->type) {
+        case SvgNodeType::Viewport: {
+            to->node.symbol = from->node.symbol;
+            break;
+        }
         case SvgNodeType::Circle: {
             to->node.circle = from->node.circle;
             break;
@@ -2741,7 +2748,7 @@ static void _clonePostponedNodes(Inlist<SvgNodeIdPair>* cloneNodes, SvgNode* doc
             } while ((nodeIdPair = cloneNodes->front()));
             break;
         }
-        if (!_findParentById(nodeIdPair->node, nodeIdPair->id, doc)) {
+        if (!_findParentById(nodeIdPair->node, nodeIdPair->id)) {
             //Check if none of nodeFrom's children are in the cloneNodes list
             auto postpone = false;
             auto nodeFrom = _findNodeById(_getDefsNode(nodeIdPair->node), nodeIdPair->id);
@@ -2837,6 +2844,11 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
 
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
         if (!strncmp(tagName, groupTags[i].tag, sz)) {
+            if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Viewport) {
+                auto& view = ctx->stack.last()->node.symbol;
+                ctx->parser->global.w = view.parentW;
+                ctx->parser->global.h = view.parentH;
+            }
             if (STR_AS(tagName, "style")) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
             break;
@@ -2863,6 +2875,23 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
             break;
         }
     }
+}
+
+// The size of the root is not known until its content is measured, 1x1 is a placeholder.
+static void _unsizedViewport(const SvgParserContext* ctx, SvgSymbolNode& view)
+{
+    auto flag = ctx->doc->node.doc.viewFlag;
+    if (flag & SvgViewFlag::Viewbox) return;
+    auto& global = ctx->parser->global;
+    auto w = !view.hasWidth && !(flag & SvgViewFlag::Width) && global.w == 1.0f;
+    auto h = !view.hasHeight && !(flag & SvgViewFlag::Height) && global.h == 1.0f;
+    if (!w && !h) return;
+    if (!view.hasViewBox) {
+        view.overflowVisible = true;
+        return;
+    }
+    if (w) view.w = view.vw;
+    if (h) view.h = view.vh;
 }
 
 static void _checkFilterPrimitive(SvgNode* parent, const char* tag, const char* attrs, unsigned length)
@@ -2933,6 +2962,9 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         return;
     }
 
+    // The header pass already parsed and pushed the outermost SVG.
+    if (content == ctx->doc->tag) return;
+
     if ((method = _findGroupFactory(tagName))) {
         //Group
         if (empty) return;
@@ -2941,10 +2973,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
             node = method(ctx, nullptr, attrs, attrsLength, xmlParseAttributes);
             ctx->doc = node;
         } else {
-            if (STR_AS(tagName, "svg")) {
-                TVGLOG("SVG", "Nested <svg> element is not supported.");
-                method = _createGNode;
-            }
+            if (STR_AS(tagName, "svg")) method = _createSymbolNode;
             if (ctx->stack.count > 0) parent = ctx->stack.last();
             else parent = ctx->doc;
             if (STR_AS(tagName, "style")) {
@@ -2959,6 +2988,18 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
                     return true; }, ctx);
             } else {
                 node = method(ctx, parent, attrs, attrsLength, xmlParseAttributes);
+                if (node && STR_AS(tagName, "svg")) {
+                    node->type = SvgNodeType::Viewport;
+                    auto& view = node->node.symbol;
+                    auto& global = ctx->parser->global;
+                    view.parentW = global.w;
+                    view.parentH = global.h;
+                    if (!view.hasWidth) view.w = global.w;
+                    if (!view.hasHeight) view.h = global.h;
+                    _unsizedViewport(ctx, view);
+                    global.w = view.hasViewBox ? view.vw : view.w;
+                    global.h = view.hasViewBox ? view.vh : view.h;
+                }
             }
         }
 
@@ -3337,6 +3378,8 @@ static bool _svgLoaderParserForValidCheckXmlOpen(SvgParserContext* ctx, const ch
         if (!ctx->doc) {
             if (!STR_AS(tagName, "svg")) return true; //Not a valid svg document
             node = method(ctx, nullptr, attrs, attrsLength, xmlParseAttributes);
+            node->tag = content;
+            node->elementLength = length;
             ctx->doc = node;
             ctx->stack.push(node);
             return false;
