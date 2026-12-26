@@ -37,6 +37,6 @@ bool svgParseFilterFunction(char* args, float emBase, SvgGaussianBlurNode& effec
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y);
 const char* svgParseFontFamily(const char* p, char* dst);
 const char* svgParseImageDataUri(char* href, char** decoded, size_t& size);
-const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size);
+size_t svgParseFontDataUri(const FontFace& font, char** decoded);
 
 #endif  //_TVG_SVG_PARSER_H_

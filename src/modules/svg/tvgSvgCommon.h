@@ -769,7 +769,6 @@ struct FontFace
 {
     char* name = nullptr;
     char* src = nullptr;
-    size_t srcLen = 0;
     tvg::Loader* loader = nullptr;
     SvgFontWeight weight = SvgFontWeight::Normal;
     bool italic = false;

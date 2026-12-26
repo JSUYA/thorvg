@@ -2078,10 +2078,14 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
             font.name = nullptr;
         }
     } else if (STR_AS(key, "src")) {
-        const char* src;
-        tvg::free(font.src);
-        font.srcLen = _srcFromUrl(value, src);
-        font.src = font.srcLen ? duplicate(src, font.srcLen) : nullptr;
+        for (auto p = value; *p; ++p) {
+            const char* src;
+            auto len = _srcFromUrl(p, src);
+            if (len < 5 || strncasecmp(src, "data:", 5)) continue;
+            tvg::free(font.src);
+            font.src = duplicate(src, len);
+            break;
+        }
     } else if (STR_AS(key, "font-weight")) {
         auto weight = _toFontWeight(value);
         font.weight = weight > SvgFontWeight::Invalid ? weight : SvgFontWeight::Normal;

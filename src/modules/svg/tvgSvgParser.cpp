@@ -879,21 +879,10 @@ const char* svgParseImageDataUri(char* href, char** decoded, size_t& size)
     return mimetype;
 }
 
-const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size)
+size_t svgParseFontDataUri(const FontFace& font, char** decoded)
 {
-    constexpr size_t MAX_SCAN = 40;
-    constexpr size_t KEY_LEN = 10;  // "ttf;base64" / "otf;base64"
-    auto limit = (font.srcLen < MAX_SCAN) ? font.srcLen : MAX_SCAN;
-
-    for (size_t i = 0; i + KEY_LEN <= limit; ++i) {
-        const char* type;
-        if (!memcmp(font.src + i, "ttf;base64", KEY_LEN)) type = "ttf";
-        else if (!memcmp(font.src + i, "otf;base64", KEY_LEN)) type = "otf";
-        else continue;
-
-        auto shift = i + KEY_LEN + 1;  // skip ","
-        size = b64Decode(font.src + shift, font.srcLen - shift, decoded);
-        return type;
-    }
-    return nullptr;
+    constexpr size_t KEY_LEN = 7;
+    auto data = font.src ? strchr(font.src, ',') : nullptr;
+    if (!data || size_t(data - font.src) < KEY_LEN || strncasecmp(data - KEY_LEN, ";base64", KEY_LEN)) return 0;
+    return _decodeBase64(data + 1, decoded);
 }
