@@ -209,8 +209,7 @@ static float _toOffset(const char* str)
     return parsedValue;
 }
 
-
-static int _toOpacity(const char* str)
+static int _toOpacity(const char* str, int fallback = 255)
 {
     char* end = nullptr;
     auto opacity = toFloat(str, &end);
@@ -222,7 +221,7 @@ static int _toOpacity(const char* str)
         }
         if (!*end) return remap255<int>(tvg::clamp(opacity, 0.0f, 1.0f));
     }
-    return 255;
+    return fallback;
 }
 
 static SvgFontWeight _toFontWeight(const char* str)
@@ -956,6 +955,18 @@ static const char* _findImportant(const char* value)
     return strncasecmp(word, "important", 9) || *svgUtilSkipWhiteSpace(word + 9, nullptr) ? nullptr : ptr;
 }
 
+static bool _isPaint(const char* value)
+{
+    if (!strncmp(value, "url", 3)) {
+        auto end = strchr(value, ')');
+        value = end ? svgUtilSkipWhiteSpace(end + 1, nullptr) : "";
+        if (!*value) return true;
+    }
+
+    uint8_t c;
+    return !strcasecmp(value, "none") || !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
+}
+
 static bool _parseStyleAttr(void* data, const char* key, const char* value, bool style)
 {
     if (!key || !value) return false;
@@ -1021,7 +1032,7 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 valid = STR_AS(value, "visible") || STR_AS(value, "auto") || STR_AS(value, "hidden") || STR_AS(value, "scroll") || STR_AS(value, "inherit");
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
-                valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || svgParseColor(value, c, c, c, nullptr);
+                valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || !strcasecmp(value, "initial") || svgParseColor(value, c, c, c, nullptr);
             } else if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
@@ -1033,6 +1044,26 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 char* end = nullptr;
                 toFloat(value, &end);
                 valid = end != value || STR_AS(value, "normal");
+            } else if (!strcasecmp(value, "initial")) {
+                valid = true;
+            } else if (styleTags[i].flag == SvgStyleFlags::Fill || styleTags[i].flag == SvgStyleFlags::Stroke) {
+                valid = _isPaint(value);
+            } else if (styleTags[i].flag == SvgStyleFlags::StrokeLineCap) {
+                valid = !strcasecmp(value, "butt") || _toLineCap(value) != StrokeCap::Butt;
+            } else if (styleTags[i].flag == SvgStyleFlags::StrokeLineJoin) {
+                valid = !strcasecmp(value, "miter") || _toLineJoin(value) != StrokeJoin::Miter;
+            } else if (styleTags[i].flag == SvgStyleFlags::FillRule || styleTags[i].flag == SvgStyleFlags::ClipRule) {
+                valid = !strcasecmp(value, "nonzero") || _toFillRule(value) != FillRule::NonZero;
+            } else if (styleTags[i].flag == SvgStyleFlags::TextAnchor) {
+                valid = STR_AS(value, "start") || STR_AS(value, "middle") || STR_AS(value, "end");
+            } else if (styleTags[i].flag & (markerFlags[0] | markerFlags[1] | markerFlags[2])) {
+                valid = STR_AS(value, "none") || !strncmp(value, "url", 3);
+            } else if (styleTags[i].flag & (SvgStyleFlags::Opacity | SvgStyleFlags::FillOpacity | SvgStyleFlags::StrokeOpacity | SvgStyleFlags::StopOpacity | SvgStyleFlags::FloodOpacity)) {
+                valid = _toOpacity(value, -1) >= 0;
+            } else if (styleTags[i].flag & (SvgStyleFlags::StrokeWidth | SvgStyleFlags::StrokeDashOffset)) {
+                char* end = nullptr;
+                auto number = toFloat(value, &end);
+                valid = end != value && (number >= 0.0f || styleTags[i].flag != SvgStyleFlags::StrokeWidth);
             }
             if (!valid) {
                 if (importance) tvg::free(const_cast<char*>(value));
