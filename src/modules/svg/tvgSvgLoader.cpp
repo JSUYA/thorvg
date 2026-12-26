@@ -1493,14 +1493,13 @@ static bool _attrParseRectNode(void* data, const char* key, const char* value)
     array = (unsigned char*)rect;
     for (unsigned int i = 0; i < sizeof(rectTags) / sizeof(rectTags[0]); i++) {
         if (rectTags[i].sz - 1 == sz && !strncmp(rectTags[i].tag, key, sz)) {
-            *((float*)(array + rectTags[i].offset)) = _toFloat(ctx->parser, value, rectTags[i].type);
-
-            //Case if only rx or ry is declared
-            if (!strncmp(rectTags[i].tag, "rx", sz)) rect->hasRx = true;
-            if (!strncmp(rectTags[i].tag, "ry", sz)) rect->hasRy = true;
-
-            if ((rect->rx >= FLOAT_EPSILON) && (rect->ry < FLOAT_EPSILON) && rect->hasRx && !rect->hasRy) rect->ry = rect->rx;
-            if ((rect->ry >= FLOAT_EPSILON) && (rect->rx < FLOAT_EPSILON) && !rect->hasRx && rect->hasRy) rect->rx = rect->ry;
+            auto length = _toFloat(ctx->parser, value, rectTags[i].type);
+            if (STR_AS(key, "rx") || STR_AS(key, "ry")) {
+                if (length < 0 || STR_AS(value, "auto")) return ret;
+                if (STR_AS(key, "rx")) rect->hasRx = true;
+                else rect->hasRy = true;
+            }
+            *((float*)(array + rectTags[i].offset)) = length;
             return ret;
         }
     }
