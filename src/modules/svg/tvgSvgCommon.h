@@ -321,16 +321,16 @@ struct SvgSymbolNode
     float vx, vy, vw, vh;
     AspectRatioAlign align;
     AspectRatioMeetOrSlice meetOrSlice;
+    bool isPercentage[4];
     bool overflowVisible;
     bool hasViewBox;
-    bool hasWidth;
-    bool hasHeight;
 };
 
 struct SvgUseNode
 {
     float x, y, w, h;
     SvgNode* symbol;
+    bool isPercentage[4];
     bool isWidthSet;
     bool isHeightSet;
 };

@@ -1051,18 +1051,16 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
     auto node = ctx->parser->node;
     auto symbol = &node->node.symbol;
 
-    if (STR_AS(key, "x")) symbol->x = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
-    else if (STR_AS(key, "y")) symbol->y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
+    if (STR_AS(key, "x")) symbol->x = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal, &symbol->isPercentage[0]);
+    else if (STR_AS(key, "y")) symbol->y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical, &symbol->isPercentage[1]);
     else if (STR_AS(key, "viewBox")) {
         if (!svgParseNumber(&value, nullptr, &symbol->vx) || !svgParseNumber(&value, nullptr, &symbol->vy)) return false;
         if (!svgParseNumber(&value, nullptr, &symbol->vw) || !svgParseNumber(&value, nullptr, &symbol->vh)) return false;
         symbol->hasViewBox = true;
     } else if (STR_AS(key, "width")) {
-        symbol->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
-        symbol->hasWidth = true;
+        symbol->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal, &symbol->isPercentage[2]);
     } else if (STR_AS(key, "height")) {
-        symbol->h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
-        symbol->hasHeight = true;
+        symbol->h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical, &symbol->isPercentage[3]);
     } else if (STR_AS(key, "preserveAspectRatio")) {
         _parseAspectRatio(&value, &symbol->align, &symbol->meetOrSlice);
     } else if (STR_AS(key, "overflow")) {
@@ -1226,8 +1224,11 @@ static SvgNode* _createSymbolNode(SvgParserContext* ctx, SvgNode* parent, const 
     ctx->parser->node = _createNode(parent, SvgNodeType::Symbol);
     if (!ctx->parser->node) return nullptr;
 
-    ctx->parser->node->node.symbol.align = AspectRatioAlign::XMidYMid;
-    ctx->parser->node->node.symbol.meetOrSlice = AspectRatioMeetOrSlice::Meet;
+    auto& symbol = ctx->parser->node->node.symbol;
+    symbol.align = AspectRatioAlign::XMidYMid;
+    symbol.meetOrSlice = AspectRatioMeetOrSlice::Meet;
+    symbol.w = symbol.h = 1.0f;
+    symbol.isPercentage[2] = symbol.isPercentage[3] = true;
 
     func(buf, bufLength, _attrParseSymbolNode, ctx);
 
@@ -1796,7 +1797,7 @@ static bool _attrParseUseNode(void* data, const char* key, const char* value)
     unsigned char* array = (unsigned char*)use;
     for (unsigned int i = 0; i < sizeof(useTags) / sizeof(useTags[0]); i++) {
         if (useTags[i].sz - 1 == sz && !strncmp(useTags[i].tag, key, sz)) {
-            *((float*)(array + useTags[i].offset)) = _toFloat(ctx->parser, value, useTags[i].type);
+            *((float*)(array + useTags[i].offset)) = _toFloat(ctx->parser, value, useTags[i].type, &use->isPercentage[i]);
 
             if (useTags[i].offset == offsetof(SvgUseNode, w)) use->isWidthSet = true;
             else if (useTags[i].offset == offsetof(SvgUseNode, h)) use->isHeightSet = true;
@@ -2913,15 +2914,21 @@ static void _unsizedViewport(const SvgParserContext* ctx, SvgSymbolNode& view)
     auto flag = ctx->doc->node.doc.viewFlag;
     if (flag & SvgViewFlag::Viewbox) return;
     auto& global = ctx->parser->global;
-    auto w = !view.hasWidth && !(flag & SvgViewFlag::Width) && global.w == 1.0f;
-    auto h = !view.hasHeight && !(flag & SvgViewFlag::Height) && global.h == 1.0f;
+    auto w = view.isPercentage[2] && !(flag & SvgViewFlag::Width) && global.w == 1.0f;
+    auto h = view.isPercentage[3] && !(flag & SvgViewFlag::Height) && global.h == 1.0f;
     if (!w && !h) return;
     if (!view.hasViewBox) {
         view.overflowVisible = true;
         return;
     }
-    if (w) view.w = view.vw;
-    if (h) view.h = view.vh;
+    if (w) {
+        view.w = view.vw;
+        view.isPercentage[2] = false;
+    }
+    if (h) {
+        view.h = view.vh;
+        view.isPercentage[3] = false;
+    }
 }
 
 static void _checkFilterPrimitive(SvgNode* parent, const char* tag, const char* attrs, unsigned length)
@@ -3027,11 +3034,9 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
                     auto& global = ctx->parser->global;
                     view.parentW = global.w;
                     view.parentH = global.h;
-                    if (!view.hasWidth) view.w = global.w;
-                    if (!view.hasHeight) view.h = global.h;
                     _unsizedViewport(ctx, view);
-                    global.w = view.hasViewBox ? view.vw : view.w;
-                    global.h = view.hasViewBox ? view.vh : view.h;
+                    global.w = view.hasViewBox ? view.vw : (view.isPercentage[2] ? view.w * global.w : view.w);
+                    global.h = view.hasViewBox ? view.vh : (view.isPercentage[3] ? view.h * global.h : view.h);
                 }
             }
         }

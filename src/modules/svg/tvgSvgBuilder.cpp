@@ -265,6 +265,13 @@ static void _resolvePercentage(void* geometry, const bool* isPercentage, int cou
     }
 }
 
+static Matrix _useTransform(const SvgNode* node, const Box& vBox)
+{
+    auto use = node->node.use;
+    _resolvePercentage(&use, use.isPercentage, 2, vBox);
+    return node->transform * Matrix{1, 0, use.x, 0, 1, use.y, 0, 0, 1};
+}
+
 static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, Paint** clipped)
 {
     Matrix finalTransform;
@@ -277,11 +284,7 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
             return false;
         }
         auto child = *(node->child.data);
-        finalTransform = tvg::identity();
-        if (node->transform) finalTransform = *node->transform;
-        if (node->node.use.x != 0.0f || node->node.use.y != 0.0f) {
-            finalTransform *= {1, 0, node->node.use.x, 0, 1, node->node.use.y, 0, 0, 1};
-        }
+        finalTransform = _useTransform(node, vBox);
         if (child->transform) finalTransform *= *child->transform;
 
         transform = tvg::identity((const Matrix*)(&finalTransform)) ? nullptr : &finalTransform;
@@ -307,23 +310,13 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
     return true;
 }
 
-static Matrix _useTransform(const SvgNode* node)
-{
-    auto m = tvg::identity();
-    if (node->transform) m = *node->transform;
-    if (node->node.use.x != 0.0f || node->node.use.y != 0.0f) {
-        m *= {1, 0, node->node.use.x, 0, 1, node->node.use.y, 0, 0, 1};
-    }
-    return m;
-}
-
 static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type, const Box& vBox)
 {
     auto m = tvg::identity();
     auto userSpace = (type == SvgNodeType::Mask) ? compNode->node.mask.maskContentUserSpace : compNode->node.clip.userSpace;
     //The initial mask transformation ignored according to the SVG standard.
     if (node->type == SvgNodeType::Use) {
-        if (type != SvgNodeType::Mask || !userSpace) m = _useTransform(node);
+        if (type != SvgNodeType::Mask || !userSpace) m = _useTransform(node, vBox);
     } else if (node->transform && type != SvgNodeType::Mask) {
         m = *node->transform;
     }
@@ -333,7 +326,7 @@ static Matrix _compositionTransform(Paint* content, const SvgNode* node, const S
     if (!userSpace) {
         auto bbox = Box{};
         if (node->type == SvgNodeType::Use) {
-            auto useTransform = _useTransform(node);
+            auto useTransform = _useTransform(node, vBox);
             Matrix inv;
             auto prevTransform = content->transform();
             if (inverse(&useTransform, &inv)) content->transform(inv * prevTransform);
@@ -422,7 +415,7 @@ static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, c
     Scene* result = target;
     if (auto mask = _sceneBuildHelper(ctx, maskNode, vBox, svgPath, true, 0)) {
         auto& maskData = maskNode->node.mask;
-        auto nodeTransform = (node->type == SvgNodeType::Use) ? _useTransform(node) : (node->transform ? *node->transform : tvg::identity());
+        auto nodeTransform = (node->type == SvgNodeType::Use) ? _useTransform(node, vBox) : (node->transform ? *node->transform : tvg::identity());
         if (!maskData.maskContentUserSpace) {
             Matrix finalTransform = _compositionTransform(content, node, maskNode, SvgNodeType::Mask, vBox);
             mask->transform(finalTransform);
@@ -901,13 +894,24 @@ static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMee
     return {sx, 0, -tvx, 0, sy, -tvy, 0, 0, 1};
 }
 
+static SvgSymbolNode _symbolGeometry(SvgSymbolNode symbol, const SvgNode* node, const Box& vBox)
+{
+    _resolvePercentage(&symbol, symbol.isPercentage, 4, vBox);
+    if (node->type == SvgNodeType::Use) {
+        auto use = node->node.use;
+        _resolvePercentage(&use, use.isPercentage, 4, vBox);
+        if (use.isWidthSet) symbol.w = use.w;
+        if (use.isHeightSet) symbol.h = use.h;
+    }
+    return symbol;
+}
+
 static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
 {
-    auto& symbol = node->node.use.symbol->node.symbol;
-    auto width = (symbol.hasWidth ? symbol.w : vBox.w);
-    if (node->node.use.isWidthSet) width = node->node.use.w;
-    auto height = (symbol.hasHeight ? symbol.h : vBox.h);
-    if (node->node.use.isHeightSet) height = node->node.use.h;
+    auto mUseTransform = _useTransform(node, vBox);
+    auto symbol = _symbolGeometry(node->node.use.symbol->node.symbol, node, vBox);
+    auto width = symbol.w;
+    auto height = symbol.h;
     auto vw = (symbol.hasViewBox ? symbol.vw : width);
     auto vh = (symbol.hasViewBox ? symbol.vh : height);
     vBox = {symbol.vx, symbol.vy, vw, vh};
@@ -924,7 +928,7 @@ static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
     if (node->node.use.symbol->transform) {
         mSceneTransform = *node->node.use.symbol->transform * mViewBox;
     }
-    return _useTransform(node) * mSceneTransform;
+    return mUseTransform * mSceneTransform;
 }
 
 static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth)
@@ -933,17 +937,12 @@ static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const 
 
     if (node->node.use.symbol) {
         if (!node->node.use.symbol->node.symbol.overflowVisible) {
-            auto& symbol = node->node.use.symbol->node.symbol;
-            auto width = (symbol.hasWidth ? symbol.w : vBox.w);
-            if (node->node.use.isWidthSet) width = node->node.use.w;
-            auto height = (symbol.hasHeight ? symbol.h : vBox.h);
-            if (node->node.use.isHeightSet) height = node->node.use.h;
-
+            auto symbol = _symbolGeometry(node->node.use.symbol->node.symbol, node, vBox);
             auto viewBoxClip = Shape::gen();
-            viewBoxClip->appendRect(0, 0, width, height);
+            viewBoxClip->appendRect(0, 0, symbol.w, symbol.h);
 
             // mClipTransform = mUseTransform * mSymbolTransform
-            Matrix mClipTransform = _useTransform(node);
+            Matrix mClipTransform = _useTransform(node, vBox);
             if (node->node.use.symbol->transform) {
                 mClipTransform = mClipTransform * *node->node.use.symbol->transform;
             }
@@ -1256,7 +1255,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     // For a Symbol node, the viewBox transformation has to be applied first - see _symbolTransform()
     if (!mask && node->type != SvgNodeType::Symbol && node->type != SvgNodeType::Viewport) {
         if (node->type == SvgNodeType::Use) {
-            scene->transform(node->node.use.symbol ? _symbolTransform(node, viewBox) : _useTransform(node));
+            scene->transform(node->node.use.symbol ? _symbolTransform(node, viewBox) : _useTransform(node, vBox));
         } else if (node->transform) {
             scene->transform(*node->transform);
         }
@@ -1265,12 +1264,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
 
     auto layer = scene;
     if (node->type == SvgNodeType::Viewport) {
-        auto view = node->node.symbol;
-        if (node->parent->type == SvgNodeType::Use) {
-            auto& use = node->parent->node.use;
-            if (use.isWidthSet) view.w = use.w;
-            if (use.isHeightSet) view.h = use.h;
-        }
+        auto view = _symbolGeometry(node->node.symbol, node->parent, vBox);
         viewBox = view.hasViewBox ? Box{view.vx, view.vy, view.vw, view.vh} : Box{0, 0, view.w, view.h};
         if (view.w <= 0 || view.h <= 0 || !_validBox(viewBox)) return scene;
         scene->transform(node->transform * Matrix{1, 0, view.x, 0, 1, view.y, 0, 0, 1});
