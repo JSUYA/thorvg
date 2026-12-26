@@ -1540,6 +1540,13 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
 
     auto clippingLayer = Scene::gen();
     clippingLayer->clip(viewBoxClip);
+    auto& color = ctx.doc->node.doc.background;
+    if (color.a) {
+        auto background = Shape::gen();
+        background->appendRect(0, 0, w, h);
+        background->fill(color.r, color.g, color.b, color.a);
+        clippingLayer->add(background);
+    }
     if (docNode) {
         if (ctx.doc->id) {
             docNode->id = djb2Encode(ctx.doc->id);

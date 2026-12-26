@@ -300,6 +300,7 @@ struct SvgDocNode
     Box vbox;
     SvgNode* defs;
     SvgNode* style;
+    tvg::RGBA background;
     AspectRatioAlign align;
     AspectRatioMeetOrSlice meetOrSlice;
     SvgViewFlag viewFlag;

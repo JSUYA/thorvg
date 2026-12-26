@@ -880,6 +880,12 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
 
+    if (style && node->type == SvgNodeType::Doc && (STR_AS(key, "background-color") || STR_AS(key, "background"))) {
+        RGBA color = {0, 0, 0, 255};
+        if (!svgParseColor(value, color.r, color.g, color.b, &color.a)) return false;
+        node->node.doc.background = color;
+        return true;
+    }
     if (!style && STR_AS(key, "systemLanguage")) {
         node->excluded |= !_matchesLanguage(value);
         return true;
