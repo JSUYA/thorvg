@@ -414,6 +414,7 @@ struct SvgTextNode
 struct SvgGaussianBlurNode
 {
     float stdDevX, stdDevY;
+    uint32_t input, result;
     Box box;
     bool isPercentage[4];
     bool hasBox;
@@ -423,9 +424,14 @@ struct SvgGaussianBlurNode
 struct SvgFilterNode
 {
     Box box;
+    struct Result { uint32_t id, firstBlur; };
+    Array<Result> results;
+    Result merge;
+    uint32_t source, firstBlur;
     bool isPercentage[4];
     bool filterUserSpace;
     bool primitiveUserSpace;
+    bool mergeSource;
 };
 
 struct SvgPatternNode

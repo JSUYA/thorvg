@@ -473,20 +473,25 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
 static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath)
 {
     auto filterNode = node->style->filter.node;
-    if (!filterNode || filterNode->child.count == 0) return paint;
+    if (!filterNode || filterNode->child.empty()) return paint;
 
     auto& filter = filterNode->node.filter;
-    auto scene = Scene::gen();
     auto bbox = _bounds(paint);
     auto clipBox = filter.filterUserSpace ? filter.box : _objectBoundingBox(filter.box, bbox);
+    // The filter region still clips SourceGraphic when the shadow is skipped.
+    if (filter.firstBlur == filterNode->child.count && clipBox.x <= bbox.x && clipBox.y <= bbox.y &&
+        clipBox.x + clipBox.w >= bbox.x + bbox.w && clipBox.y + clipBox.h >= bbox.y + bbox.h) return paint;
+
+    auto scene = Scene::gen();
     auto primitiveUserSpace = filter.primitiveUserSpace;
     auto sx = paint->transform().e11;
     auto sy = paint->transform().e22;
 
-    auto child = filterNode->child.data;
-    for (uint32_t i = 0; i < filterNode->child.count; ++i, ++child) {
-        if ((*child)->type == SvgNodeType::GaussianBlur) {
-            auto& gauss = (*child)->node.gaussianBlur;
+    // Only blurs before the composite belong to its shadow.
+    for (auto i = filter.firstBlur; i < filterNode->child.count; ++i) {
+        auto child = filterNode->child[i];
+        if (child->type == SvgNodeType::GaussianBlur) {
+            auto& gauss = child->node.gaussianBlur;
 
             auto direction = gauss.stdDevX > 0.0f ? (gauss.stdDevY > 0.0f ? 0 : 1) : (gauss.stdDevY > 0.0f ? 2 : -1);
             if (direction == -1) continue;

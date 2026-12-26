@@ -1020,6 +1020,30 @@ static bool _attrParseFilterNode(void* data, const char* key, const char* value)
 }
 
 
+// A named, sharp result skips all blurs up to the point where it is reused.
+static uint32_t _filterInput(const SvgFilterNode& filter, uint32_t id, uint32_t count)
+{
+    for (auto& result : filter.results) {
+        if (result.id == id) return std::min(result.firstBlur, count);
+    }
+    return 0;
+}
+
+static void _filterResult(SvgNode* parent, uint32_t id)
+{
+    if (!id) return;
+    auto& filter = parent->node.filter;
+    if (id == filter.source) filter.source = 0;
+    auto first = filter.firstBlur;
+    if (first && first == parent->child.count) first = UINT32_MAX;
+    for (auto& result : filter.results) {
+        if (result.id != id) continue;
+        result.firstBlur = first;
+        return;
+    }
+    if (first) filter.results.push({id, first});
+}
+
 static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* value)
 {
     SvgParserContext* ctx = (SvgParserContext*)data;
@@ -1030,6 +1054,10 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
 
     if (STR_AS(key, "id")) {
         _copyId(&node->id, value);
+    } else if (STR_AS(key, "in")) {
+        gaussianBlur->input = Accessor::id(value);
+    } else if (STR_AS(key, "result")) {
+        gaussianBlur->result = Accessor::id(value);
     } else if (STR_AS(key, "stdDeviation")) {
         svgParseGaussianBlurStdDeviation(&value, &gaussianBlur->stdDevX, &gaussianBlur->stdDevY);
     } else if (STR_AS(key, "edgeMode")) {
@@ -1171,6 +1199,12 @@ static SvgNode* _createGaussianBlurNode(SvgParserContext* ctx, SvgNode* parent, 
     ctx->parser->node->node.gaussianBlur.box = {0.0f, 0.0f, 1.0f, 1.0f};
 
     func(buf, bufLength, _attrParseGaussianBlurNode, ctx);
+    if (parent && parent->type == SvgNodeType::Filter) {
+        auto& filter = parent->node.filter;
+        auto& blur = ctx->parser->node->node.gaussianBlur;
+        if (blur.input) filter.firstBlur = _filterInput(filter, blur.input, parent->child.count - 1);
+        _filterResult(parent, blur.result);
+    }
 
     return ctx->parser->node;
 }
@@ -2908,6 +2942,14 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
         return;
     }
 
+    if (STR_AS(tagName, "feMerge") && !ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Filter) {
+        auto parent = ctx->stack.last();
+        auto& filter = parent->node.filter;
+        filter.firstBlur = filter.mergeSource ? parent->child.count : filter.merge.firstBlur;
+        _filterResult(parent, filter.merge.id);
+        return;
+    }
+
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
         if (!strncmp(tagName, groupTags[i].tag, sz)) {
             ctx->stack.pop();
@@ -2935,6 +2977,71 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
             break;
         }
     }
+}
+
+// A shadow blur must not be applied to the source composited back over it.
+static void _checkFilterPrimitive(SvgNode* parent, const char* tag, const char* attrs, unsigned length)
+{
+    auto& filter = parent->node.filter;
+    auto blend = STR_AS(tag, "feBlend");
+    auto merge = STR_AS(tag, "feMergeNode");
+    auto composite = STR_AS(tag, "feComposite");
+    auto group = STR_AS(tag, "feMerge");
+    auto count = parent->child.count;
+    if (!blend && !composite && !merge && !group && !filter.firstBlur && filter.results.empty() && !filter.source) return;
+
+    struct Inputs
+    {
+        uint32_t in, in2, result;
+        bool over = true, arithmetic = false, first = false, second = false;
+    } inputs{};
+    xmlParseAttributes(attrs, length, [](void* data, const char* key, const char* value) {
+        auto& p = *static_cast<Inputs*>(data);
+        if (STR_AS(key, "in")) p.in = Accessor::id(value);
+        else if (STR_AS(key, "in2")) p.in2 = Accessor::id(value);
+        else if (STR_AS(key, "result")) p.result = Accessor::id(value);
+        else if (STR_AS(key, "operator")) {
+            p.over = STR_AS(value, "over");
+            p.arithmetic = STR_AS(value, "arithmetic");
+        } else if (STR_AS(key, "k1")) {
+            // k1 multiplies the two inputs, so both contribute to the result.
+            if (toFloat(value, nullptr) != 0) p.first = p.second = true;
+        } else if (STR_AS(key, "k2")) p.first |= toFloat(value, nullptr) != 0;
+        else if (STR_AS(key, "k3")) p.second |= toFloat(value, nullptr) != 0;
+        return true; }, &inputs);
+
+    static const auto source = Accessor::id("SourceGraphic");
+    if (!count) {
+        if (inputs.result == filter.source) filter.source = 0;
+        if (blend && inputs.in == source) filter.source = inputs.result;
+        return;
+    }
+    if (group) {
+        filter.merge = {inputs.result, count};
+        filter.mergeSource = false;
+        return;
+    }
+
+    auto first = inputs.in ? _filterInput(filter, inputs.in, count) : filter.firstBlur;
+    if (merge) {
+        filter.mergeSource |= inputs.in == source;
+        filter.merge.firstBlur = std::min(filter.merge.firstBlur, first);
+        return;
+    }
+    if (blend || composite) {
+        auto second = _filterInput(filter, inputs.in2, count);
+        if (inputs.arithmetic) {
+            if (inputs.in == source) first = count;
+            if (inputs.in2 == source) second = count;
+            if (!inputs.first) first = inputs.second ? second : 0u;
+            else if (inputs.second) first = std::min(first, second);
+        } else {
+            auto overlay = inputs.in == source || (filter.source && (inputs.in == filter.source || inputs.in2 == filter.source));
+            first = inputs.over && overlay ? count : std::min(first, second);
+        }
+    } else if (STR_AS(tag, "feFlood") || STR_AS(tag, "feImage") || STR_AS(tag, "feTurbulence")) first = 0;
+    filter.firstBlur = first;
+    _filterResult(parent, inputs.result);
 }
 
 static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, unsigned int length, bool empty)
@@ -2978,6 +3085,12 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
     if (ctx->gradientStack.count > 0) {
         TVGLOG("SVG", "Ignoring <%s> declared inside a gradient element", tagName);
         if (!empty) ctx->gradientStack.push(nullptr);
+        return;
+    }
+
+    if (!strncmp(tagName, "fe", 2) && !STR_AS(tagName, "feGaussianBlur") && !ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Filter) {
+        _checkFilterPrimitive(ctx->stack.last(), tagName, attrs, attrsLength);
+        if (!isIgnoreUnsupportedLogElements(tagName)) TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tagName);
         return;
     }
 
@@ -3162,6 +3275,10 @@ static void _free(SvgNode* node)
          case SvgNodeType::Text: {
              tvg::free(node->node.text.text);
              tvg::free(node->node.text.fontFamily);
+             break;
+         }
+         case SvgNodeType::Filter: {
+             node->node.filter.results.reset();
              break;
          }
          case SvgNodeType::Pattern: {
