@@ -41,6 +41,7 @@ static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape,
 static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, Paint** result);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
 static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath);
+static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMeetOrSlice meetOrSlice, float width, float height, const Box& box);
 
 static inline bool _isGroupType(SvgNodeType type)
 {
@@ -329,6 +330,9 @@ static Matrix _compositionTransform(Paint* content, const SvgNode* node, const S
             if (inverse(&useTransform, &inv)) content->transform(inv * prevTransform);
             bbox = _bounds(content);
             content->transform(prevTransform);
+        } else if (node->type == SvgNodeType::Image && node->node.image.hasWidth && node->node.image.hasHeight) {
+            auto& image = node->node.image;
+            bbox = {image.x, image.y, image.w, image.h};
         } else {
             bbox = _bounds(content);
         }
@@ -782,19 +786,26 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
     }
 
     float w, h;
-    Matrix m;
-    if (picture->size(&w, &h) == Result::Success && w > 0 && h > 0) {
-        auto sx = node->node.image.w / w;
-        auto sy = node->node.image.h / h;
-        m = {sx, 0, node->node.image.x, 0, sy, node->node.image.y, 0, 0, 1};
-    } else {
-        m = tvg::identity();
+    auto& image = node->node.image;
+    if (picture->size(&w, &h) != Result::Success || w <= 0 || h <= 0 || (image.hasWidth && image.w <= 0) || (image.hasHeight && image.h <= 0)) {
+        Paint::rel(picture);
+        return nullptr;
     }
-    if (node->transform) m = *node->transform * m;
-    picture->transform(m);
+    auto width = image.hasWidth ? image.w : (image.hasHeight ? image.h * w / h : w);
+    auto height = image.hasHeight ? image.h : width * h / w;
+    auto fit = _calculateAspectRatioMatrix(image.align, image.meetOrSlice, width, height, {0, 0, w, h});
+    auto position = node->transform * Matrix{1, 0, image.x, 0, 1, image.y, 0, 0, 1};
+    picture->transform(position * fit);
     picture->filter(node->style->imageRendering);
-
-    auto p = _applyFilter(ctx, picture, node, vBox, svgPath);
+    picture->opacity(node->style->opacity);
+    Paint* content = picture;
+    if (image.meetOrSlice == AspectRatioMeetOrSlice::Slice && image.align != AspectRatioAlign::None) {
+        auto layer = Scene::gen();
+        layer->add(picture);
+        layer->clip(_rectClip({0, 0, width, height}, position));
+        content = layer;
+    }
+    auto p = _applyFilter(ctx, content, node, vBox, svgPath);
     p = _applyComposition(ctx, p, node, vBox, svgPath);
     return _applyBlend(p, node);
 }

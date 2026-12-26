@@ -360,6 +360,9 @@ struct SvgImageNode
 {
     float x, y, w, h;
     char* href;
+    AspectRatioAlign align;
+    AspectRatioMeetOrSlice meetOrSlice;
+    bool hasWidth, hasHeight;
 };
 
 struct SvgPathNode

@@ -1639,12 +1639,16 @@ static bool _attrParseImageNode(void* data, const char* key, const char* value)
     array = (unsigned char*)image;
     for (unsigned int i = 0; i < sizeof(imageTags) / sizeof(imageTags[0]); i++) {
         if (imageTags[i].sz - 1 == sz && !strncmp(imageTags[i].tag, key, sz)) {
+            if (STR_AS(key, "width")) image->hasWidth = !STR_AS(value, "auto");
+            if (STR_AS(key, "height")) image->hasHeight = !STR_AS(value, "auto");
             *((float*)(array + imageTags[i].offset)) = _toFloat(ctx->parser, value, imageTags[i].type);
             return true;
         }
     }
 
-    if (xmlIsHref(key, image->href)) {
+    if (STR_AS(key, "preserveAspectRatio")) {
+        _parseAspectRatio(&value, &image->align, &image->meetOrSlice);
+    } else if (xmlIsHref(key, image->href)) {
         if (value) tvg::free(image->href);
         image->href = _idFromHref(value);
     } else if (STR_AS(key, "id")) _copyId(&node->id, value);
@@ -1662,6 +1666,7 @@ static SvgNode* _createImageNode(SvgParserContext* ctx, SvgNode* parent, const c
 
     if (!ctx->parser->node) return nullptr;
 
+    ctx->parser->node->node.image.align = AspectRatioAlign::XMidYMid;
     func(buf, bufLength, _attrParseImageNode, ctx);
     return ctx->parser->node;
 }
@@ -2691,10 +2696,8 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
             break;
         }
         case SvgNodeType::Image: {
-            to->node.image.x = from->node.image.x;
-            to->node.image.y = from->node.image.y;
-            to->node.image.w = from->node.image.w;
-            to->node.image.h = from->node.image.h;
+            to->node.image = from->node.image;
+            to->node.image.href = nullptr;
             svgUtilReplace(&to->node.image.href, from->node.image.href);
             break;
         }
