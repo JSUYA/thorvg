@@ -746,7 +746,7 @@ const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size)
     return mimetype;
 }
 
-const char* svgParseFontDataUri(FontFace& font, size_t& size)
+const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size)
 {
     constexpr size_t MAX_SCAN = 40;
     constexpr size_t KEY_LEN = 10;  // "ttf;base64" / "otf;base64"
@@ -759,7 +759,7 @@ const char* svgParseFontDataUri(FontFace& font, size_t& size)
         else continue;
 
         auto shift = i + KEY_LEN + 1;  // skip ","
-        size = b64Decode(font.src + shift, font.srcLen - shift, &font.decoded);
+        size = b64Decode(font.src + shift, font.srcLen - shift, decoded);
         return type;
     }
     return nullptr;

@@ -23,7 +23,7 @@
 #include "tvgStr.h"
 #include "tvgMath.h"
 #include "tvgColor.h"
-#include "tvgLoader.h"
+#include "tvgLoaderMgr.h"
 #include "tvgXmlParser.h"
 #include "tvgSvgLoader.h"
 #include "tvgSvgBuilder.h"
@@ -3629,8 +3629,7 @@ void SvgParserContext::clear(bool all)
         tvg::free(p);
     }
     for (auto& p : fonts) {
-        Text::unload(p.name);
-        tvg::free(p.decoded);
+        LoaderMgr::retrieve(p.loader);
         tvg::free(p.src);
         tvg::free(p.name);
     }
