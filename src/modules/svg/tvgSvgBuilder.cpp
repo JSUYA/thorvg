@@ -903,6 +903,7 @@ static SvgSymbolNode _symbolGeometry(SvgSymbolNode symbol, const SvgNode* node, 
         if (use.isWidthSet) symbol.w = use.w;
         if (use.isHeightSet) symbol.h = use.h;
     }
+    if (!symbol.hasViewBox) symbol.vx = symbol.vy = 0.0f;
     return symbol;
 }
 
@@ -928,6 +929,7 @@ static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
     if (node->node.use.symbol->transform) {
         mSceneTransform = *node->node.use.symbol->transform * mViewBox;
     }
+    if (width <= 0.0f || height <= 0.0f) vBox = {};
     return mUseTransform * mSceneTransform;
 }
 
@@ -1261,6 +1263,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
         }
     }
     if (!node->style->display || node->style->opacity == 0) return scene;
+    if (node->type == SvgNodeType::Use && node->node.use.symbol && !_validBox(viewBox)) return scene;
 
     auto layer = scene;
     if (node->type == SvgNodeType::Viewport) {
@@ -1348,7 +1351,7 @@ static bool _patternCellRect(const SvgPatternNode& pat, const Box& bbox, Box& ce
         cell.w = pat.box.w * bbox.w;
         cell.h = pat.box.h * bbox.h;
     }
-    return _validBox(cell);
+    return _validBox(cell) && (!pat.hasViewBox || _validBox(pat.vbox));
 }
 
 static Matrix _patternContentTransform(const SvgPatternNode& pat, const Box& bbox, const Box& cell)

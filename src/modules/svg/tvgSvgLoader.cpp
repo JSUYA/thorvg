@@ -1055,7 +1055,7 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
     else if (STR_AS(key, "y")) symbol->y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical, &symbol->isPercentage[1]);
     else if (STR_AS(key, "viewBox")) {
         if (!svgParseNumber(&value, nullptr, &symbol->vx) || !svgParseNumber(&value, nullptr, &symbol->vy)) return false;
-        if (!svgParseNumber(&value, nullptr, &symbol->vw) || !svgParseNumber(&value, nullptr, &symbol->vh)) return false;
+        if (!svgParseNumber(&value, nullptr, &symbol->vw) || !svgParseNumber(&value, nullptr, &symbol->vh) || symbol->vw < 0.0f || symbol->vh < 0.0f) return false;
         symbol->hasViewBox = true;
     } else if (STR_AS(key, "width")) {
         symbol->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal, &symbol->isPercentage[2]);
@@ -1281,7 +1281,7 @@ static bool _attrParsePatternNode(void* data, const char* key, const char* value
     } else if (STR_AS(key, "viewBox")) {
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.x) || !svgParseNumber(&value, nullptr, &pattern->vbox.y)) return false;
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.w) || !svgParseNumber(&value, nullptr, &pattern->vbox.h)) return false;
-        if (pattern->vbox.w > 0.0f && pattern->vbox.h > 0.0f) pattern->hasViewBox = true;
+        if (pattern->vbox.w >= 0.0f && pattern->vbox.h >= 0.0f) pattern->hasViewBox = true;
     } else if (STR_AS(key, "transform-origin")) {
         _handleTransformOriginAttr(ctx, node, value);
     } else if (STR_AS(key, "patternTransform")) {
