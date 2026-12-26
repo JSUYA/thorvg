@@ -1583,7 +1583,7 @@ static bool _attrParseImageNode(void* data, const char* key, const char* value)
         }
     }
 
-    if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
+    if (xmlIsHref(key, image->href)) {
         if (value) tvg::free(image->href);
         image->href = _idFromHref(value);
     } else if (STR_AS(key, "id")) _copyId(&node->id, value);
@@ -1737,8 +1737,15 @@ static bool _attrParseUseNode(void* data, const char* key, const char* value)
         }
     }
 
-    if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
-        ctx->cloneNodes.back(new (tvg::malloc<SvgNodeIdPair>(sizeof(SvgNodeIdPair))) SvgNodeIdPair(node, _idFromHref(value)));
+    auto pair = ctx->cloneNodes.tail;
+    if (pair && pair->node != node) pair = nullptr;
+    if (xmlIsHref(key, pair ? pair->id : nullptr)) {
+        if (pair) {
+            tvg::free(pair->id);
+            pair->id = _idFromHref(value);
+        } else {
+            ctx->cloneNodes.back(new (tvg::malloc<SvgNodeIdPair>(sizeof(SvgNodeIdPair))) SvgNodeIdPair(node, _idFromHref(value)));
+        }
     } else {
         return _attrParseGNode(data, key, value);
     }
@@ -2116,7 +2123,7 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "color") || STR_AS(key, "stop-color")) {
         RGBA c = {0, 0, 0, 255};
         if (svgParseColor(value, c.r, c.g, c.b, &c.a)) (*key == 'c' ? grad->color : grad->stopColor) = c;
-    } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
+    } else if (xmlIsHref(key, grad->ref)) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
     } else if (STR_AS(key, "gradientUnits")) {
@@ -2337,7 +2344,7 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "color") || STR_AS(key, "stop-color")) {
         RGBA c = {0, 0, 0, 255};
         if (svgParseColor(value, c.r, c.g, c.b, &c.a)) (*key == 'c' ? grad->color : grad->stopColor) = c;
-    } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
+    } else if (xmlIsHref(key, grad->ref)) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
     } else if (STR_AS(key, "gradientUnits")) {

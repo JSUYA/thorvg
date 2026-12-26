@@ -43,6 +43,7 @@ enum class XMLType
 typedef bool (*xmlCb)(void* data, XMLType type, const char* content, unsigned int length);
 typedef bool (*xmlAttributeCb)(void* data, const char* key, const char* value);
 
+bool xmlIsHref(const char* key, const char* href);
 bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data);
 bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const void* data);
 char* xmlRemoveCSSComments(const char* buf, unsigned bufLength);

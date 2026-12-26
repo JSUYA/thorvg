@@ -277,6 +277,13 @@ bool isIgnoreUnsupportedLogElements(TVG_UNUSED const char* tagName)
 #endif
 }
 
+// the prefix of xlink:href is free to choose, href takes precedence over it
+bool xmlIsHref(const char* key, const char* href)
+{
+    auto colon = strchr(key, ':');
+    return STR_AS(key, "href") || (!href && colon && STR_AS(colon, ":href"));
+}
+
 struct XmlNamespace
 {
     const char* prefix;
