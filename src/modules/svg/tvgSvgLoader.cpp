@@ -2810,6 +2810,7 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
 
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
         if (!strncmp(tagName, groupTags[i].tag, sz)) {
+            if (STR_AS(tagName, "style")) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
             break;
         }
@@ -3117,6 +3118,8 @@ static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* conte
     char* selectors;
     const char* attrs;
     unsigned attrsLength;
+    auto css = xmlRemoveCSSComments(content, length);
+    if (css) content = css;
     while (auto next = xmlParseCSSAttribute(content, length, &selectors, &attrs, &attrsLength)) {
         if (STR_AS(selectors, "@font-face")) {
             _createFontFace(ctx, attrs, attrsLength, xmlParseW3CAttribute);
@@ -3132,7 +3135,7 @@ static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* conte
         content = next;
         tvg::free(selectors);
     }
-    ctx->openedTag = OpenedTagType::Other;
+    tvg::free(css);
 }
 
 

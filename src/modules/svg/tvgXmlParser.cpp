@@ -493,11 +493,30 @@ bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const
     return true;
 }
 
+char* xmlRemoveCSSComments(const char* buf, unsigned bufLength)
+{
+    if (!memchr(buf, '/', bufLength)) return nullptr;
+
+    auto copy = tvg::malloc<char>(bufLength + 1);
+    memcpy(copy, buf, bufLength);
+    copy[bufLength] = 0;
+    auto end = copy + bufLength;
+    for (auto p = copy; (p = const_cast<char*>(xmlFindCSS(p, end, "/"))) < end; ++p) {
+        if (p[1] != '*') continue;
+        auto close = strstr(p + 2, "*/");
+        auto next = close ? close + 2 : end;
+        memset(p, ' ', next - p);
+        p = next - 1;
+    }
+    return copy;
+}
 
 bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data)
 {
     if (!buf) return false;
 
+    auto copy = xmlRemoveCSSComments(buf, bufLength);
+    if (copy) buf = copy;
     const auto end = buf + bufLength;
     if (buf == end) return true;
 
@@ -554,31 +573,71 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
         buf = next + 1;
     } while (true);
 
+    tvg::free(copy);
     tvg::free(kmem);
     tvg::free(vmem);
 
     return true;
 }
 
-const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** selectors, const char** attrs, unsigned* attrsLength)
+const char* xmlFindCSS(const char* p, const char* end, const char* delims)
 {
-    if (!buf) return nullptr;
-
-    auto itr = svgUtilSkipWhiteSpace(buf, buf + bufLength);
-    auto itrEnd = (const char*)memchr(buf, '{', bufLength);
-
-    if (!itrEnd || itr == itrEnd) return nullptr;
-
-    auto nextElement = (const char*)memchr(itrEnd, '}', bufLength - (itrEnd - buf));
-    if (!nextElement) return nullptr;
-
-    *attrs = itrEnd + 1;
-    *attrsLength = nextElement - *attrs;
-
-    *selectors = duplicate(itr, svgUtilUnskipWhiteSpace(itrEnd, itr) - itr);
-    return nextElement + 1;
+    char quote = 0;
+    for (; p < end; ++p) {
+        if (*p == '\\') ++p;
+        else if (quote) {
+            if (*p == quote) quote = 0;
+        } else if (*p == '\'' || *p == '"') quote = *p;
+        else if (*p && strchr(delims, *p)) return p;
+    }
+    return end;
 }
 
+static bool _matchesMedia(const char* query, const char* end)
+{
+    if (svgUtilSkipWhiteSpace(query, end) == end) return true;
+    while (query < end) {
+        auto next = (const char*)memchr(query, ',', end - query);
+        if (!next) next = end;
+        query = svgUtilSkipWhiteSpace(query, next);
+        auto len = svgUtilUnskipWhiteSpace(next, query) - query;
+        if ((len == 3 && !strncasecmp(query, "all", 3)) || (len == 6 && !strncasecmp(query, "screen", 6))) return true;
+        query = next + 1;
+    }
+    return false;
+}
+
+const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** selectors, const char** attrs, unsigned* attrsLength)
+{
+    auto end = buf + bufLength;
+    while (true) {
+        auto itr = svgUtilSkipWhiteSpace(buf, end);
+        if (itr == end) return nullptr;
+        if (*itr == '}') {
+            buf = itr + 1;
+            continue;
+        }
+
+        auto open = xmlFindCSS(itr, end, *itr == '@' ? "{;" : "{");
+        if (open == end) return nullptr;
+        if (*itr == '@' && strncmp(itr, "@font-face", 10)) {
+            buf = open + 1;
+            if (*open == ';' || (!strncasecmp(itr, "@media", 6) && _matchesMedia(itr + 6, open))) continue;
+            for (auto depth = 1; depth > 0; ++buf) {
+                buf = xmlFindCSS(buf, end, "{}");
+                if (buf == end) return nullptr;
+                depth += *buf == '{' ? 1 : -1;
+            }
+            continue;
+        }
+
+        auto close = xmlFindCSS(open + 1, end, "}");
+        *attrs = open + 1;
+        *attrsLength = close - *attrs;
+        *selectors = duplicate(itr, svgUtilUnskipWhiteSpace(open, itr) - itr);
+        return close < end ? close + 1 : end;
+    }
+}
 
 const char* xmlFindAttributesTag(const char* buf, unsigned bufLength)
 {
