@@ -1346,43 +1346,24 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
     }
 }
 
-
-static char* _processText(const char* text, SvgXmlSpace space)
+static void _processText(const SvgNode* node, SvgXmlSpace xmlSpace, char*& trail)
 {
-    if (!text) return nullptr;
+    if (node->xmlSpace != SvgXmlSpace::None) xmlSpace = node->xmlSpace;
 
-    auto len = strlen(text);
-    auto processed = (char*)tvg::malloc(len + 1);
-    auto dst = processed;
-    auto src = text;
-
-    if (space == SvgXmlSpace::Preserve) {
-        while (*src) {
-            if (*src == '\n' || *src == '\t' || *src == '\r') *dst++ = ' ';
-            else *dst++ = *src;
-            src++;
+    if (auto src = node->node.text.text) {
+        auto dst = src;
+        for (; *src; ++src) {
+            auto space = isspace((unsigned char)*src);
+            auto collapsible = space && xmlSpace != SvgXmlSpace::Preserve;
+            if (collapsible && trail) continue;
+            trail = collapsible ? dst : nullptr;
+            *dst++ = space ? ' ' : *src;
         }
-        *dst = '\0';
-    } else {
-        auto spaceFound = false;
-        src = svgUtilSkipWhiteSpace(src, nullptr);
-
-        while (*src) {
-            if (isspace((unsigned char)*src)) {
-                if (!spaceFound) {
-                    *dst++ = ' ';
-                    spaceFound = true;
-                }
-            } else {
-                *dst++ = *src;
-                spaceFound = false;
-            }
-            src++;
-        }
-        dst = (char*)svgUtilUnskipWhiteSpace(dst, processed);
         *dst = '\0';
     }
-    return processed;
+    for (auto child : node->child) {
+        if (child->type == SvgNodeType::Tspan && child->style->display) _processText(child, xmlSpace, trail);
+    }
 }
 
 static SvgBaseline _effectiveBaseline(const SvgStyleProperty* style)
@@ -1480,9 +1461,9 @@ static bool _applyFontFamily(Text* text, const SvgStyleProperty* style, bool& bo
     return false;
 }
 
-static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const Matrix* transform, const SvgNode* node, bool& bold)
+static Text* _buildText(const SvgTextNode* textNode, const Matrix* transform, const SvgNode* node, bool& bold)
 {
-    if (!textNode->text || node->style->fontSize <= 0.0f) return nullptr;
+    if (!textNode->text || !*textNode->text || node->style->fontSize <= 0.0f) return nullptr;
 
     auto text = Text::gen();
 
@@ -1496,9 +1477,7 @@ static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const
     text->size(size);
     if (!italic && node->style->italic) text->italic();
 
-    auto processedText = _processText(textNode->text, xmlSpace);
-    text->text(processedText);
-    tvg::free(processedText);
+    text->text(textNode->text);
 
     TextMetrics tm;
     text->metrics(tm);
@@ -1563,7 +1542,7 @@ static bool _hasPositionedTspan(const SvgNode* node, int depth)
     for (auto& p : node->child) {
         if (p->type != SvgNodeType::Tspan) continue;
         auto& textNode = p->node.text;
-        if (textNode.text) return true;
+        if (textNode.text && *textNode.text) return true;
         if (_hasPositionedTspan(p, depth + 1)) return true;
     }
     return false;
@@ -1579,19 +1558,12 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
         if (child->type != SvgNodeType::Tspan || !child->style->display) continue;
 
         auto textNode = child->node.text;
-        if (textNode.text) {
-            auto xmlSpace = child->xmlSpace;
-            for (auto n = child->parent; n; n = n->parent) {
-                if (xmlSpace == SvgXmlSpace::None) xmlSpace = n->xmlSpace;
-                if (n->type == SvgNodeType::Text) break;
-            }
-            if (xmlSpace == SvgXmlSpace::None) xmlSpace = SvgXmlSpace::Default;
-
+        if (textNode.text && *textNode.text) {
             if (textNode.x == FLT_MAX) textNode.x = textPos.x;
             if (textNode.y == FLT_MAX) textNode.y = textPos.y;
 
             bool bold;
-            auto text = _buildText(&textNode, xmlSpace, nullptr, child, bold);
+            auto text = _buildText(&textNode, nullptr, child, bold);
             if (text) {
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
@@ -1613,12 +1585,15 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     auto xmlSpace = node->xmlSpace;
     for (auto n = node->parent; xmlSpace == SvgXmlSpace::None && n; n = n->parent)
         xmlSpace = n->xmlSpace;
-    if (xmlSpace == SvgXmlSpace::None) xmlSpace = SvgXmlSpace::Default;
+    char lead;
+    auto trail = &lead;  // the last collapsible space, the leading ones collapse as well
+    _processText(node, xmlSpace, trail);
+    if (trail) *trail = '\0';
 
     bool bold;
     if (!_hasPositionedTspan(node, 0)) {
         if (node->style->hidden) return nullptr;
-        auto text = _buildText(textNode, xmlSpace, node->transform, node, bold);
+        auto text = _buildText(textNode, node->transform, node, bold);
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
@@ -1631,7 +1606,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
 
     Point textPos = {textNode->x, textNode->y};
 
-    if (auto text = _buildText(textNode, xmlSpace, nullptr, node, bold)) {
+    if (auto text = _buildText(textNode, nullptr, node, bold)) {
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
