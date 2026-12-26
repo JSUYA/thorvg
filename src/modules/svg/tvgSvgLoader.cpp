@@ -381,25 +381,17 @@ static constexpr struct
 
 _PARSE_TAG(BlendMethod, blendMode, BlendMode, blendModeTags, BlendMethod::Normal)
 
-
-static size_t _srcFromUrl(const char* url, char*& src)
+static size_t _srcFromUrl(const char* url, const char*& src)
 {
-    src = (char*)strchr(url, '(');
-    auto close = strchr(url, ')');
-    if (!src || !close || src >= close) return 0;
+    if (strncasecmp(url, "url(", 4)) return 0;
+    auto close = strchr(url + 4, ')');
+    if (!close) return 0;
 
-    src = strchr(src, '\'');
-    if (!src || src >= close) return 0;
-    ++src;
-
-    close = strchr(src, '\'');
-    if (!close || close == src) return 0;
-    --close;
-
-    while (src < close && *src == ' ') ++src;
-    while (src < close && *close == ' ') --close;
-
-    return close - src + 1;
+    constexpr auto trim = " \t\r\n'\"";
+    src = url + 4 + strspn(url + 4, trim);
+    while (close > src && strchr(trim, close[-1]))
+        --close;
+    return close - src;
 }
 
 
@@ -2004,14 +1996,6 @@ static SvgNode* _createImageNode(SvgParserContext* ctx, SvgNode* parent, const c
 }
 
 
-static char* _unquote(const char* str)
-{
-    auto len = str ? strlen(str) : 0;
-    if (len >= 2 && str[0] == '\'' && str[len - 1] == '\'') return duplicate(str + 1, len - 2);
-    return duplicate(str);
-}
-
-
 static bool _attrParseFontFace(void* data, const char* key, const char* value)
 {
     if (!key || !value) return false;
@@ -2023,10 +2007,14 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
     auto& font = ctx->fonts.last();
 
     if (STR_AS(key, "font-family")) {
-        if (font.name) tvg::free(font.name);
-        font.name = _unquote(value);
+        tvg::free(font.name);
+        font.name = tvg::malloc<char>(strlen(value) + 1);
+        if (!svgParseFontFamily(value, font.name)) {
+            tvg::free(font.name);
+            font.name = nullptr;
+        }
     } else if (STR_AS(key, "src")) {
-        char* src;
+        const char* src;
         tvg::free(font.src);
         font.srcLen = _srcFromUrl(value, src);
         font.src = font.srcLen ? duplicate(src, font.srcLen) : nullptr;
