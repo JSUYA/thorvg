@@ -488,26 +488,23 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     return scene;
 }
 
-static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath)
+static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     auto filterNode = node->style->filter.node;
     if (!filterNode || filterNode->child.empty() || filterNode->node.filter.unsupported) return paint;
 
     auto& filter = filterNode->node.filter;
     auto scene = Scene::gen();
-    auto bbox = _bounds(paint);
+    auto bbox = _localBounds(paint, node, vBox, transform);
     auto clipBox = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, bbox);
     auto primitiveUserSpace = filter.primitiveUserSpace;
-    auto sx = paint->transform().e11;
-    auto sy = paint->transform().e22;
 
     auto child = filterNode->child.data;
     for (uint32_t i = 0; i < filterNode->child.count; ++i, ++child) {
         if ((*child)->type == SvgNodeType::GaussianBlur) {
             auto& gauss = (*child)->node.gaussianBlur;
 
-            auto direction = gauss.stdDevX > 0.0f ? (gauss.stdDevY > 0.0f ? 0 : 1) : (gauss.stdDevY > 0.0f ? 2 : -1);
-            if (direction == -1) continue;
+            if (gauss.stdDevX <= 0.0f && gauss.stdDevY <= 0.0f) continue;
 
             auto stdDevX = gauss.stdDevX;
             auto stdDevY = gauss.stdDevY;
@@ -529,22 +526,26 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
                 stdDevX *= bbox.w;
                 stdDevY *= bbox.h;
             }
-            scene->add(SceneEffect::GaussianBlur, (double)(1.25f * (direction == 2 ? stdDevY * sy : stdDevX * sx)), direction, gauss.edgeModeWrap, 55);
+            auto sigmaX = 1.25f * hypotf(transform.e11 * stdDevX, transform.e12 * stdDevY);
+            auto sigmaY = 1.25f * hypotf(transform.e21 * stdDevX, transform.e22 * stdDevY);
+            if (tvg::equal(sigmaX, sigmaY)) {
+                scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
+            } else {
+                if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 1, gauss.edgeModeWrap, 55);
+                if (!tvg::zero(sigmaY)) scene->add(SceneEffect::GaussianBlur, double(sigmaY), 2, gauss.edgeModeWrap, 55);
+            }
         }
     }
 
     scene->add(paint);
 
-    auto clip = Shape::gen();
-    clip->appendRect(clipBox.x, clipBox.y, clipBox.w, clipBox.h);
-    scene->clip(clip);
-
+    scene->clip(_rectClip(clipBox, transform));
     return scene;
 }
 
 static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath, const Matrix& transform)
 {
-    paint = _applyFilter(ctx, paint, node, vBox, svgPath);
+    paint = _applyFilter(ctx, paint, node, vBox, transform);
     paint = _applyComposition(ctx, paint, node, vBox, svgPath, transform);
     if (node->style->blendMode != BlendMethod::Normal) paint->blend(node->style->blendMode);
     return paint;
