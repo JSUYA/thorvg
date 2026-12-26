@@ -529,31 +529,31 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
 
 static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport)
 {
+    auto& paint = style->stroke.paint;
+    // must precede the stroke properties, the stroke width doesn't belong to the object bounding box
+    auto bbox = paint.gradient && !paint.gradient->userSpace ? _bounds(vg) : vBox;
     vg->strokeWidth(style->stroke.width);
     vg->strokeCap(style->stroke.cap);
     vg->strokeJoin(style->stroke.join);
     vg->strokeMiterlimit(style->stroke.miterlimit);
     vg->strokeDash(style->stroke.dash.array.data, style->stroke.dash.array.count, style->stroke.dash.offset);
 
-    if (style->stroke.paint.none) {
+    if (paint.none || (paint.gradient && paint.gradient->stops.empty())) {
         vg->strokeWidth(0.0f);
-    } else if (style->stroke.paint.gradient) {
-        auto bBox = style->stroke.paint.gradient->userSpace ? vBox : _bounds(vg);
-        Fill* fill = nullptr;
-        if (style->stroke.paint.gradient->type == SvgGradientType::Linear) {
-            fill = _applyLinearGradientProperty(style->stroke.paint.gradient, bBox, viewport, style->stroke.opacity);
-        } else if (style->stroke.paint.gradient->type == SvgGradientType::Radial) {
-            fill = _applyRadialGradientProperty(style->stroke.paint.gradient, bBox, viewport, style->stroke.opacity);
-        }
-        if (fill) vg->strokeFill(fill);
-        else vg->strokeWidth(0.0f);
-    } else if (style->stroke.paint.url) {
-        TVGLOG("SVG", "The stroke's url not supported.");
-    } else if (style->stroke.paint.curColor) {
-        vg->strokeFill(style->color.r, style->color.g, style->color.b, MULTIPLY(style->stroke.opacity, style->color.a));
-    } else {
-        vg->strokeFill(style->stroke.paint.color.r, style->stroke.paint.color.g, style->stroke.paint.color.b, MULTIPLY(style->stroke.opacity, style->stroke.paint.color.a));
+        return;
     }
+    if (paint.gradient) {
+        Fill* fill;
+        if (paint.gradient->type == SvgGradientType::Linear) fill = _applyLinearGradientProperty(paint.gradient, bbox, viewport, style->stroke.opacity);
+        else fill = _applyRadialGradientProperty(paint.gradient, bbox, viewport, style->stroke.opacity);
+        if (fill) {
+            vg->strokeFill(fill);
+            return;
+        }
+    }
+    auto color = paint.curColor ? style->color : paint.color;
+    if (color.a == 0) vg->strokeWidth(0.0f);
+    else vg->strokeFill(color.r, color.g, color.b, MULTIPLY(style->stroke.opacity, color.a));
 }
 
 static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, const Box& vBox, const string& svgPath, bool clip)
@@ -575,6 +575,10 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             fill = _applyRadialGradientProperty(style->fill.paint.gradient, bBox, ctx.parser->global, style->fill.opacity);
         }
         if (fill) vg->fill(fill);
+        else if (!style->fill.paint.gradient->stops.empty()) {
+            auto color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
+            vg->fill(color.r, color.g, color.b, MULTIPLY(style->fill.opacity, color.a));
+        }
     } else if (style->fill.paint.pattern) {
         if (auto patternPaint = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath)) {
             vg->fillRule(style->fill.fillRule);
@@ -589,8 +593,6 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             p = _applyComposition(ctx, p, node, vBox, svgPath);
             return _applyBlend(p, node);
         }
-    } else if (style->fill.paint.url) {
-        TVGLOG("SVG", "The fill's url not supported.");
     } else if (style->fill.paint.curColor) {
         //Apply the current style color
         vg->fill(style->color.r, style->color.g, style->color.b, MULTIPLY(style->fill.opacity, style->color.a));
