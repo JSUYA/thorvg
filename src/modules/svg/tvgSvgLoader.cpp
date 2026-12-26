@@ -3517,7 +3517,7 @@ void SvgLoader::run(unsigned tid)
                 if (defs) _updateFilter(defs, defs);
 
                 _updateStyle(ctx.doc, nullptr);
-                if (defs) _updateStyle(defs, nullptr);
+                if (defs) _updateStyle(defs, ctx.doc->style);
 
                 if (ctx.gradients.count > 0) _updateGradient(&ctx, ctx.doc, &ctx.gradients);
                 if (defs) _updateGradient(&ctx, ctx.doc, &defs->node.defs.gradients);
