@@ -1558,6 +1558,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
         if (child->type != SvgNodeType::Tspan || !child->style->display) continue;
 
         auto textNode = child->node.text;
+        _resolvePercentage(&textNode.x, textNode.isPercentage, 4, vBox);
         if (textNode.text && *textNode.text) {
             if (textNode.x == FLT_MAX) textNode.x = textPos.x;
             if (textNode.y == FLT_MAX) textNode.y = textPos.y;
@@ -1579,7 +1580,9 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
 
 static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath)
 {
-    auto textNode = &node->node.text;
+    auto geometry = node->node.text;
+    _resolvePercentage(&geometry.x, geometry.isPercentage, 4, vBox);
+    auto textNode = &geometry;
 
     // Handle xml:space
     auto xmlSpace = node->xmlSpace;

@@ -439,6 +439,7 @@ struct SvgTextNode
     char* text;
     float x, y;
     float dx, dy;
+    bool isPercentage[4];
 };
 
 enum struct SvgFilterEffect : uint8_t

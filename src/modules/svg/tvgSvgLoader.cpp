@@ -2254,7 +2254,7 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
     array = (unsigned char*)text;
     for (unsigned int i = 0; i < sizeof(textTags) / sizeof(textTags[0]); i++) {
         if (textTags[i].sz - 1 == sz && !strncmp(textTags[i].tag, key, sz)) {
-            *((float*)(array + textTags[i].offset)) = _toFloat(ctx->parser, value, textTags[i].type);
+            *((float*)(array + textTags[i].offset)) = _toFloat(ctx->parser, value, textTags[i].type, &text->isPercentage[i]);
             return true;
         }
     }
@@ -3118,11 +3118,8 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
         }
         case SvgNodeType::Tspan:
         case SvgNodeType::Text: {
-            to->node.text.x = from->node.text.x;
-            to->node.text.y = from->node.text.y;
-            to->node.text.dx = from->node.text.dx;
-            to->node.text.dy = from->node.text.dy;
-            svgUtilReplace(&to->node.text.text, from->node.text.text);
+            to->node.text = from->node.text;
+            to->node.text.text = duplicate(from->node.text.text);
             break;
         }
         default: {
