@@ -615,6 +615,19 @@ static void _handleMaskAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, con
     }
 }
 
+static void _handleStopColorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    auto& color = node->style->stopColor;
+    node->style->stopCurrent = !strcasecmp(value, "currentColor");
+    color.a = 255;
+    if (!node->style->stopCurrent) svgParseColor(value, color.r, color.g, color.b, &color.a);
+}
+
+static void _handleStopOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->stopOpacity = _toOpacity(value);
+}
+
 static void _handleFilterAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto style = node->style;
@@ -752,8 +765,8 @@ static constexpr struct
     styleMethod tagHandler;
     SvgStyleFlags flag;
 } styleTags[] = {
-// hyphenated names below are macro identifiers, not subtraction; keep them intact
-// clang-format off
+    // hyphenated names below are macro identifiers, not subtraction; keep them intact
+    // clang-format off
     STYLE_DEF(color, Color, SvgStyleFlags::Color),
     STYLE_DEF(fill, Fill, SvgStyleFlags::Fill),
     STYLE_DEF(fill-rule, FillRule, SvgStyleFlags::FillRule),
@@ -773,6 +786,8 @@ static constexpr struct
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
     STYLE_DEF(display, Display, SvgStyleFlags::Display),
     STYLE_DEF(paint-order, PaintOrder, SvgStyleFlags::PaintOrder),
+    STYLE_DEF(stop-color, StopColor, SvgStyleFlags::StopColor),
+    STYLE_DEF(stop-opacity, StopOpacity, SvgStyleFlags::StopOpacity),
     STYLE_DEF(filter, Filter, SvgStyleFlags::Filter),
     STYLE_DEF(mix-blend-mode, MixBlendMode, SvgStyleFlags::BlendMode),
     STYLE_DEF(image-rendering, ImageRendering, SvgStyleFlags::ImageRendering),
@@ -832,6 +847,9 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
             auto valid = true;
             if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display) {
                 valid = false;  // keep the inherited value
+            } else if (styleTags[i].flag == SvgStyleFlags::StopColor) {
+                uint8_t c;
+                valid = !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
             } else if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
@@ -2095,9 +2113,9 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
-    } else if (STR_AS(key, "color")) {
+    } else if (STR_AS(key, "color") || STR_AS(key, "stop-color")) {
         RGBA c = {0, 0, 0, 255};
-        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
+        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) (*key == 'c' ? grad->color : grad->stopColor) = c;
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2126,6 +2144,7 @@ static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
     grad->color = _findLatestColor(ctx);
+    grad->stopColor.a = 255;
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2156,57 +2175,12 @@ static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char
 }
 
 
-static bool _attrParseStopsStyle(void* data, const char* key, const char* value)
-{
-    SvgParserContext* ctx = (SvgParserContext*)data;
-    auto stop = &ctx->parser->gradStop;
-
-    if (STR_AS(key, "stop-opacity")) {
-        stop->a = _toOpacity(value);
-        ctx->parser->flags = (ctx->parser->flags | SvgStopStyleFlags::StopOpacity);
-    } else if (STR_AS(key, "stop-color")) {
-        if (STR_AS(value, "currentColor")) {
-            auto& color = ctx->gradientStack.last()->color;
-            stop->r = color.r;
-            stop->g = color.g;
-            stop->b = color.b;
-        } else if (svgParseColor(value, stop->r, stop->g, stop->b, nullptr)) {
-            ctx->parser->flags = (ctx->parser->flags | SvgStopStyleFlags::StopColor);
-        }
-    } else {
-        return false;
-    }
-
-    return true;
-}
-
-
 static bool _attrParseStops(void* data, const char* key, const char* value)
 {
-    SvgParserContext* ctx = (SvgParserContext*)data;
-    auto stop = &ctx->parser->gradStop;
-
-    if (STR_AS(key, "offset")) {
-        stop->offset = _toOffset(value);
-    } else if (STR_AS(key, "stop-opacity")) {
-        if (!(ctx->parser->flags & SvgStopStyleFlags::StopOpacity)) {
-            stop->a = _toOpacity(value);
-        }
-    } else if (STR_AS(key, "stop-color")) {
-        if (STR_AS(value, "currentColor")) {
-            auto& color = ctx->gradientStack.last()->color;
-            stop->r = color.r;
-            stop->g = color.g;
-            stop->b = color.b;
-        } else if (!(ctx->parser->flags & SvgStopStyleFlags::StopColor)) {
-            svgParseColor(value, stop->r, stop->g, stop->b, nullptr);
-        }
-    } else if (STR_AS(key, "style")) {
-        xmlParseW3CAttribute(value, strlen(value), _attrParseStopsStyle, data);
-    } else {
-        return false;
-    }
-
+    auto parser = static_cast<SvgParserContext*>(data)->parser;
+    if (STR_AS(key, "offset")) parser->styleGrad->stops.last().offset = _toOffset(value);
+    else if (STR_AS(key, "stop-color") && !strcasecmp(value, "inherit") && !(parser->node->style->flags & SvgStyleFlags::StopColor)) parser->node->style->stopColor = parser->styleGrad->stopColor;
+    else return _attrParseGNode(data, key, value);
     return true;
 }
 
@@ -2360,9 +2334,9 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
-    } else if (STR_AS(key, "color")) {
+    } else if (STR_AS(key, "color") || STR_AS(key, "stop-color")) {
         RGBA c = {0, 0, 0, 255};
-        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
+        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) (*key == 'c' ? grad->color : grad->stopColor) = c;
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2382,6 +2356,7 @@ static SvgStyleGradient* _createLinearGradient(SvgParserContext* ctx, const char
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
     grad->color = _findLatestColor(ctx);
+    grad->stopColor.a = 255;
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2895,10 +2870,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
             if (!empty) ctx->gradientStack.push(nullptr);
             return;
         }
-        ctx->parser->gradStop = {0.0f, 0, 0, 0, 255};
-        ctx->parser->flags = SvgStopStyleFlags::StopDefault;
-        xmlParseAttributes(attrs, attrsLength, _attrParseStops, ctx);
-        ctx->gradientStack.last()->stops.push(ctx->parser->gradStop);
+        ctx->stopRefs.push({ctx->gradientStack.last(), content, length});
         if (!empty) ctx->gradientStack.push(nullptr);
         return;
     }
@@ -3085,6 +3057,29 @@ static void _free(SvgNode* node)
          }
     }
     tvg::free(node);
+}
+
+static void _updateStops(SvgParserContext* ctx)
+{
+    for (auto& ref : ctx->stopRefs) {
+        auto node = ctx->parser->node = _createNode(nullptr, SvgNodeType::Unknown);
+        node->tag = ref.tag;
+        node->elementLength = ref.length;
+
+        auto style = node->style;
+        style->stopColor.a = style->stopOpacity = 255;
+        ctx->parser->styleGrad = ref.gradient;
+        ref.gradient->stops.push({0.0f, 0, 0, 0, 0});
+        auto attrs = xmlFindAttributesTag(ref.tag, ref.length);
+        xmlParseAttributes(attrs, ref.tag + ref.length - attrs, _attrParseStops, ctx);
+        if (ctx->cssStyle) cssUpdateStyle(node, ctx->cssStyle);
+
+        auto& c = !style->stopCurrent ? style->stopColor : (style->curColorSet ? style->color : ref.gradient->color);
+        auto& stop = ref.gradient->stops.last();
+        stop = {stop.offset, c.r, c.g, c.b, MULTIPLY(c.a, style->stopOpacity)};
+        _free(node);
+    }
+    ctx->parser->node = nullptr;
 }
 
 static void _svgLoaderParserXmlCssStyle(SvgParserContext* ctx, const char* content, unsigned int length)
@@ -3345,6 +3340,7 @@ void SvgLoader::run(unsigned tid)
 
                 if (!ctx.cloneNodes.empty()) _clonePostponedNodes(&ctx.cloneNodes, ctx.doc);
 
+                _updateStops(&ctx);
                 if (ctx.cssStyle) {
                     cssUpdateStyle(ctx.doc, ctx.cssStyle);
                     if (defs) cssUpdateStyle(defs, ctx.cssStyle);
@@ -3406,6 +3402,7 @@ void SvgParserContext::clear(bool all)
         tvg::free(pair->id);
         tvg::free(pair);
     }
+    stopRefs.reset();
 
     _free(doc);
     doc = nullptr;
@@ -3439,7 +3436,6 @@ Result SvgLoader::header()
     //If the <svg> tag is found, the loaded file is valid and stores viewbox information.
     //After that, the remaining content data is parsed in order with async.
     ctx.parser = tvg::malloc<SvgParser>(sizeof(SvgParser));
-    ctx.parser->flags = SvgStopStyleFlags::StopDefault;
     viewFlag = SvgViewFlag::None;
 
     xmlParse(content, size, true, _svgLoaderParserForValidCheck, &(ctx));
