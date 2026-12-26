@@ -1162,6 +1162,8 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
         svgParseGaussianBlurStdDeviation(&value, &gaussianBlur->stdDevX, &gaussianBlur->stdDevY);
     } else if (STR_AS(key, "edgeMode")) {
         if (STR_AS(value, "wrap")) gaussianBlur->edgeModeWrap = true;
+    } else if (STR_AS(key, "mode")) {
+        gaussianBlur->blend = _toBlendMode(value);
     } else return _attrParseGNode(data, key, value);
     return true;
 }
@@ -1344,7 +1346,6 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
         if (STR_AS(key, "result")) svgUtilReplace(&p.name, value);
         else if (STR_AS(key, "in")) _filterInput(p.filter, p.filter.results.count, value, p.in, p.single);
         else if (STR_AS(key, "in2")) _filterInput(p.filter, p.filter.results.count, value, p.in2);
-        else if (STR_AS(key, "mode")) p.over = STR_AS(value, "normal");
         else if (STR_AS(key, "operator")) p.over = STR_AS(value, "over");
         else _attrParseGaussianBlurNode(p.ctx, key, value);
         return true; }, &primitive);

@@ -599,6 +599,10 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
                 scene = Scene::gen();
                 scene->add(back);
                 scene->add(top);
+                if (effect.blend != BlendMethod::Normal) {
+                    top->blend(effect.blend);
+                    scene->blend(BlendMethod::Composition);
+                }
             } else if (back) scene = back;
             break;
         }

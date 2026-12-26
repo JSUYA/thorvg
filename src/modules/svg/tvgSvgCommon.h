@@ -450,6 +450,7 @@ struct SvgGaussianBlurNode
     Box box;
     tvg::RGBA color;
     SvgFilterEffect type;
+    BlendMethod blend;
     uint8_t opacity;
     bool isPercentage[4];
     bool hasBox[4];
