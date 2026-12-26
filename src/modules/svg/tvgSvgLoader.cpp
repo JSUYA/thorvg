@@ -847,6 +847,10 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
         if (!(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
         return true;
     }
+    if (!style && STR_AS(key, "pathLength")) {
+        node->style->stroke.dash.pathLength = toFloat(value, nullptr);
+        return true;
+    }
     if (!style && STR_AS(key, "xml:space")) {
         node->xmlSpace = _toXmlSpace(value);
         return true;
