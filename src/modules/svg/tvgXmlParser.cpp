@@ -539,6 +539,8 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
         if (key[0]) {
             key = const_cast<char*>(svgUtilSkipWhiteSpace(key, key + strlen(key)));
             key[svgUtilUnskipWhiteSpace(key + strlen(key) , key) - key] = '\0';
+            for (auto p = key; *p; ++p)
+                *p = tolower((unsigned char)*p);
             val = const_cast<char*>(svgUtilSkipWhiteSpace(val, val + strlen(val)));
             val[svgUtilUnskipWhiteSpace(val + strlen(val) , val) - val] = '\0';
 

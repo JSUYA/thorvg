@@ -806,6 +806,13 @@ static SvgXmlSpace _toXmlSpace(const char* str)
     return SvgXmlSpace::None;
 }
 
+static const char* _findImportant(const char* value)
+{
+    auto ptr = strrchr(value, '!');
+    if (!ptr) return nullptr;
+    auto word = svgUtilSkipWhiteSpace(ptr + 1, nullptr);
+    return strncasecmp(word, "important", 9) || *svgUtilSkipWhiteSpace(word + 9, nullptr) ? nullptr : ptr;
+}
 
 static bool _parseStyleAttr(void* data, const char* key, const char* value, bool style)
 {
@@ -827,11 +834,7 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     for (unsigned int i = 0; i < sizeof(styleTags) / sizeof(styleTags[0]); i++) {
         if (styleTags[i].sz - 1 == sz && !strncmp(styleTags[i].tag, key, sz)) {
             bool importance = false;
-            auto ptr = strstr(value, "!important");
-            if (!ptr && style) {
-                auto upper = strstr(value, "!IMPORTANT");
-                if (upper && !*svgUtilSkipWhiteSpace(upper + 10, nullptr)) ptr = upper;
-            }
+            auto ptr = style ? _findImportant(value) : nullptr;
             if (ptr) {
                 size_t size = ptr - value;
                 while (size > 0 && isspace(value[size - 1])) {
