@@ -238,11 +238,11 @@ static int _toOpacity(const char* str, int fallback = 255)
 
 static SvgFontWeight _toFontWeight(const char* str)
 {
-    if (STR_AS(str, "normal")) return SvgFontWeight::Normal;
-    if (STR_AS(str, "bold")) return SvgFontWeight::Bold;
-    if (STR_AS(str, "inherit")) return SvgFontWeight::Inherit;
-    if (STR_AS(str, "bolder")) return SvgFontWeight::Bolder;
-    if (STR_AS(str, "lighter")) return SvgFontWeight::Lighter;
+    if (!strcasecmp(str, "normal")) return SvgFontWeight::Normal;
+    if (!strcasecmp(str, "bold")) return SvgFontWeight::Bold;
+    if (!strcasecmp(str, "inherit")) return SvgFontWeight::Inherit;
+    if (!strcasecmp(str, "bolder")) return SvgFontWeight::Bolder;
+    if (!strcasecmp(str, "lighter")) return SvgFontWeight::Lighter;
 
     char* end = nullptr;
     auto weight = strtol(str, &end, 10);
@@ -980,6 +980,33 @@ static const char* _findImportant(const char* value)
     return strncasecmp(word, "important", 9) || *svgUtilSkipWhiteSpace(word + 9, nullptr) ? nullptr : ptr;
 }
 
+static bool _parseFont(SvgParserContext* ctx, const char* value)
+{
+    string weight = "normal", style = "normal", size;
+    while (*value) {
+        auto end = value + strcspn(value, " \t\r\n/");
+        if (end == value) return false;
+        size.assign(value, end - value);
+        value = svgUtilSkipWhiteSpace(end, nullptr);
+        if (!strcasecmp(size.c_str(), "normal") || !strcasecmp(size.c_str(), "small-caps")) continue;
+        if (!strcasecmp(size.c_str(), "italic") || !strcasecmp(size.c_str(), "oblique")) style = size;
+        else if (_toFontWeight(size.c_str()) != SvgFontWeight::Invalid) weight = size;
+        else break;
+    }
+
+    if (!*value || (isdigit((unsigned char)size.back()) && toFloat(size.c_str(), nullptr) != 0.0f) || std::isnan(_toFontSize(ctx->parser, size.c_str()))) return false;
+    if (*value == '/') {
+        value = svgUtilSkipWhiteSpace(value + 1, nullptr);
+        value = svgUtilSkipWhiteSpace(value + strcspn(value, " \t\r\n"), nullptr);
+    }
+    if (!*value || *value == ',' || *value == '!') return false;
+    auto important = _findImportant(value) ? "!important" : "";
+    _parseStyleAttr(ctx, "font-style", (style + important).c_str(), true);
+    _parseStyleAttr(ctx, "font-weight", (weight + important).c_str(), true);
+    _parseStyleAttr(ctx, "font-size", (size + important).c_str(), true);
+    return _parseStyleAttr(ctx, "font-family", value, true);
+}
+
 static bool _isPaint(const char* value)
 {
     if (!strncmp(value, "url", 3)) {
@@ -1017,6 +1044,7 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
         node->excluded = true;
         return true;
     }
+    if (style && STR_AS(key, "font")) return _parseFont(ctx, value);
     if (!style && STR_AS(key, "transform")) {
         if (!(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
         return true;
@@ -2199,7 +2227,7 @@ static constexpr struct
 static bool _attrPrescanTextFontSize(void* data, const char* key, const char* value)
 {
     if (STR_AS(key, "style")) {
-        return xmlParseW3CAttribute(value, strlen(value), [](void* data, const char* key, const char* value) { return !STR_AS(key, "font-size") || _parseStyleAttr(data, key, value, true); }, data);
+        return xmlParseW3CAttribute(value, strlen(value), [](void* data, const char* key, const char* value) { return !(STR_AS(key, "font-size") || STR_AS(key, "font")) || _parseStyleAttr(data, key, value, true); }, data);
     }
     if (STR_AS(key, "font-size")) return _parseStyleAttr(data, key, value, false);
     return true;
