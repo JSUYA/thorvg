@@ -1218,7 +1218,6 @@ static SvgNode* _createMaskNode(SvgParserContext* ctx, SvgNode* parent, TVG_UNUS
     mask.box = {-0.1f, -0.1f, 1.2f, 1.2f};
     mask.isPercentage[0] = mask.isPercentage[1] = mask.isPercentage[2] = mask.isPercentage[3] = true;
     func(buf, bufLength, _attrParseMaskNode, ctx);
-    if (mask.userSpace) _recalcBox(ctx, &mask.box, mask.isPercentage);
 
     return ctx->parser->node;
 }
@@ -1283,11 +1282,10 @@ static SvgNode* _createFilterNode(SvgParserContext* ctx, SvgNode* parent, const 
 
     ctx->parser->node->style->display = false;
     filter.box = {-0.1f, -0.1f, 1.2f, 1.2f};
+    filter.isPercentage[0] = filter.isPercentage[1] = filter.isPercentage[2] = filter.isPercentage[3] = true;
     filter.primitiveUserSpace = true;
 
     func(buf, bufLength, _attrParseFilterNode, ctx);
-
-    if (filter.filterUserSpace) _recalcBox(ctx, &filter.box, filter.isPercentage);
 
     return ctx->parser->node;
 }
