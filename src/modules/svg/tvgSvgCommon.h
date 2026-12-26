@@ -495,10 +495,16 @@ struct SvgFilterNode
 
 struct SvgPatternNode
 {
+    char* href;
+    SvgNode* content;
     Box box;
     Box vbox;
     Matrix* transform;
+    AspectRatioAlign align;
+    AspectRatioMeetOrSlice meetOrSlice;
     bool isPercentage[4];
+    bool hasBox[4];
+    bool hasUnits : 1, hasContentUnits : 1, hasAspectRatio : 1;
     bool patternUserSpace;
     bool contentUserSpace;
     bool hasViewBox;

@@ -46,15 +46,13 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
 
 static constexpr struct {
     const char* tag;
-    SvgParserLengthType type;
     int sz;
     size_t offset;
 } boxTags[] = {
-    {"x", SvgParserLengthType::Horizontal, sizeof("x"), offsetof(Box, x)},
-    {"y", SvgParserLengthType::Vertical, sizeof("y"), offsetof(Box, y)},
-    {"width", SvgParserLengthType::Horizontal, sizeof("width"), offsetof(Box, w)},
-    {"height", SvgParserLengthType::Vertical, sizeof("height"), offsetof(Box, h)}
-};
+    {"x", sizeof("x"), offsetof(Box, x)},
+    {"y", sizeof("y"), offsetof(Box, y)},
+    {"width", sizeof("width"), offsetof(Box, w)},
+    {"height", sizeof("height"), offsetof(Box, h)}};
 
 static void _copyId(char** to, const char* from)
 {
@@ -1133,16 +1131,6 @@ static bool _attrParseClipPathNode(void* data, const char* key, const char* valu
     return true;
 }
 
-static void _recalcBox(const SvgParserContext* ctx, Box* box, bool (&isPercentage)[4])
-{
-    auto array = (unsigned char*)box;
-    for (unsigned int i = 0; i < sizeof(boxTags) / sizeof(boxTags[0]); i++) {
-        if (!isPercentage[i]) continue;
-        if (boxTags[i].type == SvgParserLengthType::Horizontal) *(float*)(array + boxTags[i].offset) *= ctx->parser->global.w;
-        else *(float*)(array + boxTags[i].offset) *= ctx->parser->global.h;
-    }
-}
-
 static bool _parseBox(const char* key, const char* value, Box* box, bool (&isPercentage)[4], bool* present = nullptr)
 {
     auto array = (unsigned char*)box;
@@ -1595,28 +1583,35 @@ static SvgNode* _createFilterNode(SvgParserContext* ctx, SvgNode* parent, const 
     return ctx->parser->node;
 }
 
+static char* _idFromHref(const char* href);
+
 static bool _attrParsePatternNode(void* data, const char* key, const char* value)
 {
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
     auto pattern = &node->node.pattern;
 
-    if (_parseBox(key, value, &pattern->box, pattern->isPercentage)) return true;
+    if (_parseBox(key, value, &pattern->box, pattern->isPercentage, pattern->hasBox)) return true;
 
-    if (STR_AS(key, "id")) _copyId(&node->id, value);
-    else if (STR_AS(key, "patternUnits")) {
+    if (xmlIsHref(key, pattern->href)) {
+        tvg::free(pattern->href);
+        pattern->href = _idFromHref(value);
+    } else if (STR_AS(key, "preserveAspectRatio")) {
+        pattern->hasAspectRatio = true;
+        _parseAspectRatio(&value, &pattern->align, &pattern->meetOrSlice);
+    } else if (STR_AS(key, "patternUnits")) {
+        pattern->hasUnits = true;
         if (STR_AS(value, "userSpaceOnUse")) pattern->patternUserSpace = true;
     } else if (STR_AS(key, "patternContentUnits")) {
+        pattern->hasContentUnits = true;
         if (STR_AS(value, "objectBoundingBox")) pattern->contentUserSpace = false;
     } else if (STR_AS(key, "viewBox")) {
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.x) || !svgParseNumber(&value, nullptr, &pattern->vbox.y)) return false;
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.w) || !svgParseNumber(&value, nullptr, &pattern->vbox.h)) return false;
         if (pattern->vbox.w >= 0.0f && pattern->vbox.h >= 0.0f) pattern->hasViewBox = true;
-    } else if (STR_AS(key, "transform-origin")) {
-        _handleTransformOriginAttr(ctx, node, value);
     } else if (STR_AS(key, "patternTransform")) {
         svgParseTransform(value, pattern->transform);
-    }
+    } else return _attrParseGNode(data, key, value);
     return true;
 }
 
@@ -1627,12 +1622,12 @@ static SvgNode* _createPatternNode(SvgParserContext* ctx, SvgNode* parent, const
     SvgPatternNode& pattern = ctx->parser->node->node.pattern;
 
     ctx->parser->node->style->display = false;
+    pattern.align = AspectRatioAlign::XMidYMid;
+    pattern.meetOrSlice = AspectRatioMeetOrSlice::Meet;
     pattern.patternUserSpace = false;
     pattern.contentUserSpace = true;
 
     func(buf, bufLength, _attrParsePatternNode, ctx);
-
-    if (pattern.patternUserSpace) _recalcBox(ctx, &pattern.box, pattern.isPercentage);
 
     return ctx->parser->node;
 }
@@ -3047,6 +3042,7 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
         case SvgNodeType::Pattern: {
             to->node.pattern = from->node.pattern;
             to->node.pattern.applying = false;
+            to->node.pattern.href = tvg::duplicate(from->node.pattern.href);
             if (from->node.pattern.transform) {
                 to->node.pattern.transform = tvg::malloc<Matrix>(sizeof(Matrix));
                 *to->node.pattern.transform = *from->node.pattern.transform;
@@ -3506,6 +3502,7 @@ static void _free(SvgNode* node)
              break;
          }
          case SvgNodeType::Pattern: {
+             tvg::free(node->node.pattern.href);
              tvg::free(node->node.pattern.transform);
              break;
          }
@@ -3720,12 +3717,43 @@ static SvgNode* _resolveUrl(const char* url, SvgNodeType type, SvgNode* root, Sv
     return target && target->type == type ? target : nullptr;
 }
 
+static SvgNode* _resolvePattern(const char* url, SvgNode* root, SvgNode* defs, unsigned depth = 0)
+{
+    auto node = _resolveUrl(url, SvgNodeType::Pattern, root, defs);
+    if (!node || depth >= 64) return nullptr;
+    auto& pat = node->node.pattern;
+    if (pat.content) return node;
+    if (auto ref = _resolvePattern(pat.href, root, defs, depth + 1)) {
+        auto& src = ref->node.pattern;
+        if (node->child.empty()) pat.content = src.content;
+        if (!pat.hasUnits) pat.patternUserSpace = src.patternUserSpace;
+        if (!pat.hasContentUnits) pat.contentUserSpace = src.contentUserSpace;
+        if (!pat.hasViewBox && src.hasViewBox) {
+            pat.hasViewBox = true;
+            pat.vbox = src.vbox;
+        }
+        if (!pat.hasAspectRatio) {
+            pat.align = src.align;
+            pat.meetOrSlice = src.meetOrSlice;
+        }
+        if (!pat.transform && src.transform) {
+            pat.transform = tvg::malloc<Matrix>(sizeof(Matrix));
+            *pat.transform = *src.transform;
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            if (pat.hasBox[i]) continue;
+            (&pat.box.x)[i] = (&src.box.x)[i];
+            pat.isPercentage[i] = src.isPercentage[i];
+        }
+    }
+    if (!pat.content) pat.content = node;
+    return node;
+}
+
 static void _updatePattern(SvgNode* node, SvgNode* root, SvgNode* defs)
 {
-    if (node->style) {
-        auto& fill = node->style->fill.paint;
-        if (fill.url && !fill.gradient && !fill.pattern) fill.pattern = _resolveUrl(fill.url, SvgNodeType::Pattern, root, defs);
-    }
+    auto& fill = node->style->fill.paint;
+    if (fill.url && !fill.gradient) fill.pattern = _resolvePattern(fill.url, root, defs);
     for (auto& c : node->child) {
         _updatePattern(c, root, defs);
     }

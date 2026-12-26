@@ -1619,26 +1619,15 @@ static Paint* _buildBaseTile(SvgParserContext& ctx, SvgNode* patternNode, const 
     return paint;
 }
 
-static bool _patternCellRect(const SvgPatternNode& pat, const Box& bbox, Box& cell)
+static bool _patternCellRect(const SvgPatternNode& pat, const Box& bbox, const Box& view, Box& cell)
 {
-    if (pat.patternUserSpace) {
-        cell = pat.box;
-    } else {
-        cell.x = bbox.x + pat.box.x * bbox.w;
-        cell.y = bbox.y + pat.box.y * bbox.h;
-        cell.w = pat.box.w * bbox.w;
-        cell.h = pat.box.h * bbox.h;
-    }
+    cell = pat.patternUserSpace ? _userSpaceBox(pat.box, pat.isPercentage, view) : _objectBoundingBox(pat.box, bbox);
     return _validBox(cell) && (!pat.hasViewBox || _validBox(pat.vbox));
 }
 
 static Matrix _patternContentTransform(const SvgPatternNode& pat, const Box& bbox, const Box& cell)
 {
-    if (pat.hasViewBox) {
-        auto sx = cell.w / pat.vbox.w;
-        auto sy = cell.h / pat.vbox.h;
-        return {sx, 0, -pat.vbox.x * sx, 0, sy, -pat.vbox.y * sy, 0, 0, 1};
-    }
+    if (pat.hasViewBox) return _calculateAspectRatioMatrix(pat.align, pat.meetOrSlice, cell.w, cell.h, pat.vbox);
     if (!pat.contentUserSpace) return {bbox.w, 0, 0, 0, bbox.h, 0, 0, 0, 1};
     return tvg::identity();
 }
@@ -1675,7 +1664,7 @@ static bool _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* tra
 
 static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath)
 {
-    if (!patternNode || patternNode->child.empty()) return nullptr;
+    if (!patternNode || patternNode->node.pattern.content->child.empty()) return nullptr;
     auto& pat = patternNode->node.pattern;
 
     if (pat.applying) {
@@ -1687,7 +1676,7 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     if (!_validBox(bbox)) return nullptr;
 
     Box cell;
-    if (!_patternCellRect(pat, bbox, cell)) return nullptr;
+    if (!_patternCellRect(pat, bbox, vBox, cell)) return nullptr;
 
     float startX, startY;
     int cols, rows;
@@ -1705,7 +1694,7 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     pat.applying = true;
 
     ctx.patternTiles = tiles;
-    auto base = _buildBaseTile(ctx, patternNode, vBox, svgPath);
+    auto base = _buildBaseTile(ctx, pat.content, vBox, svgPath);
     ctx.patternTiles = enclosing;
     auto tilesScene = Scene::gen();
     if (base) {
@@ -1729,7 +1718,9 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
         Paint::rel(clipper);
         return nullptr;
     }
+    clipper->fillRule(node->style->fill.fillRule);
     tilesScene->clip(clipper);
+    tilesScene->opacity(node->style->fill.opacity);
 
     pat.applying = false;
     return tilesScene;
