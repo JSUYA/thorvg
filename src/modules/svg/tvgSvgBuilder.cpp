@@ -343,9 +343,18 @@ static void _geometryBounds(Paint* paint, const Matrix& parent, BBox& box)
         box.min = tvg::min(box.min, path.min);
         box.max = tvg::max(box.max, path.max);
     } else {
-        if (paint->type() == Type::Text && !to<TextImpl>(paint)->load()) return;
         Point pts[4];
-        if (!PAINT(paint)->bounds(pts, &parent, false)) return;
+        if (paint->type() == Type::Text) {
+            auto text = to<TextImpl>(paint);
+            TextMetrics tm;
+            if (!text->load() || text->metrics(tm) != Result::Success) return;
+            auto w = text->fm.size.x / text->fm.scale;
+            auto h = tm.ascent - tm.descent;
+            pts[0] = Point{0.0f, 0.0f} * m;
+            pts[1] = Point{w, 0.0f} * m;
+            pts[2] = Point{w, h} * m;
+            pts[3] = Point{0.0f, h} * m;
+        } else if (!PAINT(paint)->bounds(pts, &parent, false)) return;
         for (auto& pt : pts) {
             box.min = tvg::min(box.min, pt);
             box.max = tvg::max(box.max, pt);
