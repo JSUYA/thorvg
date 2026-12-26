@@ -481,7 +481,11 @@ static void _handlePaintAttr(SvgPaint* paint, const char* value)
     if (svgParseColor(value, paint->color.r, paint->color.g, paint->color.b, &paint->color.a, &paint->url)) {
         paint->none = false;
         paint->curColor = false;
-        if (strncmp(value, "url", 3)) {
+        if (paint->url && !strncmp(value, "url", 3)) {
+            auto fallback = svgUtilSkipWhiteSpace(strchr(value, ')') + 1, nullptr);
+            paint->curColor = STR_AS(fallback, "currentColor");
+            if (!paint->curColor && !svgParseColor(fallback, paint->color.r, paint->color.g, paint->color.b, &paint->color.a)) paint->color.a = 0;
+        } else {
             tvg::free(paint->url);
             paint->url = nullptr;
         }
