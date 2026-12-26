@@ -91,6 +91,7 @@ enum struct SvgNodeType : uint16_t
     Mask,
     CssStyle,
     Symbol,
+    Marker,
     Viewport,
     Filter,
     GaussianBlur,
@@ -197,8 +198,13 @@ enum struct SvgStyleFlags : uint64_t
     Isolation = 0x200000000ULL,
     FloodColor = 0x400000000ULL,
     FloodOpacity = 0x800000000ULL,
-    ColorInterpolationFilters = 0x1000000000ULL
+    ColorInterpolationFilters = 0x1000000000ULL,
+    MarkerStart = 0x2000000000ULL,
+    MarkerMid = 0x4000000000ULL,
+    MarkerEnd = 0x8000000000ULL
 };
+
+constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
 {
@@ -341,6 +347,16 @@ struct SvgSymbolNode
     bool isPercentage[4];
     bool overflowVisible;
     bool hasViewBox;
+};
+
+struct SvgMarkerNode
+{
+    SvgSymbolNode view;
+    float angle;
+    bool userSpace;
+    bool autoOrient;
+    bool reverse;
+    bool applying;
 };
 
 struct SvgUseNode
@@ -622,6 +638,12 @@ enum class SvgFontWeight : int16_t
     Weight900 = 900
 };
 
+struct SvgPaintOrder
+{
+    bool strokeFirst;
+    uint8_t markers;  // the position in the order: 1 (first), 2 (between the fill and stroke) or 3 (last)
+};
+
 struct SvgStyleProperty
 {
     SvgStyleFill fill;
@@ -642,12 +664,13 @@ struct SvgStyleProperty
     SvgStyleFlags flags;
     SvgStyleFlags inlineFlags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
+    uint32_t markers[3];           // 1-based references into SvgParserContext::markers
     tvg::RGBA stopColor;
     uint8_t stopOpacity;
     tvg::RGBA floodColor;
     uint8_t floodOpacity;
     bool curColorSet;
-    bool paintOrder; //true if default (fill, stroke), false otherwise
+    SvgPaintOrder paintOrder;
     bool hidden;
     FillRule clipRule;
     bool display;
@@ -692,6 +715,7 @@ struct SvgNode
         SvgClipNode clip;
         SvgCssStyleNode cssStyle;
         SvgSymbolNode symbol;
+        SvgMarkerNode marker;
         SvgTextNode text;
         SvgFilterNode filter;
         SvgGaussianBlurNode gaussianBlur;
@@ -757,6 +781,9 @@ struct SvgParserContext
     Array<SvgNode*> stack;
     Array<SvgStyleGradient*> gradients;
     Array<SvgStyleGradient*> gradientStack; //For stops
+    Array<SvgNodeIdPair> markers;
+    uint32_t markerCount = 0;
+    uint32_t markerDepth = 0;
     Array<SvgFilterFunction> filterFunctions;
     Array<char*> images;        //embedded images
     Array<FontFace> fonts;

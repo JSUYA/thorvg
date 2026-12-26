@@ -70,6 +70,9 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
     if (_cascade(to, from, SvgStyleFlags::Display)) to->display = from->display;
     if (_cascade(to, from, SvgStyleFlags::Visibility)) to->hidden = from->hidden;
     if (_cascade(to, from, SvgStyleFlags::ClipRule)) to->clipRule = from->clipRule;
+    for (int i = 0; i < 3; ++i) {
+        if (_cascade(to, from, markerFlags[i])) to->markers[i] = from->markers[i];
+    }
     //Fill
     if (((from->fill.flags & SvgFillFlags::Paint) && !(keep & SvgStyleFlags::Fill)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Fill)) {

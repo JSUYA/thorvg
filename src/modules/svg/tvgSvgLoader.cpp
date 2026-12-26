@@ -260,31 +260,34 @@ static SvgMaskType _toMaskType(const char* str)
 
 //The default rendering order: fill, stroke, markers
 //If any is omitted, will be rendered in its default order after the specified ones.
-static bool _toPaintOrder(const char* str)
+static SvgPaintOrder _toPaintOrder(const char* str)
 {
     auto position = 1;
     auto strokePosition = 0;
     auto fillPosition = 0;
+    uint8_t markersPosition = 0;
 
-    while (*str != '\0') {
-        str = svgUtilSkipWhiteSpace(str, nullptr);
-        if (!strncmp(str, "fill", 4)) {
+    while (*(str = svgUtilSkipWhiteSpace(str, nullptr))) {
+        if (!fillPosition && !strncmp(str, "fill", 4)) {
             fillPosition = position++;
             str += 4;
-        } else if (!strncmp(str, "stroke", 6)) {
+        } else if (!strokePosition && !strncmp(str, "stroke", 6)) {
             strokePosition = position++;
             str += 6;
-        } else if (!strncmp(str, "markers", 7)) {
+        } else if (!markersPosition && !strncmp(str, "markers", 7)) {
+            markersPosition = position++;
             str += 7;
         } else {
             return _toPaintOrder("fill stroke");
         }
+        if (*str && !isspace((unsigned char)*str)) return _toPaintOrder("fill stroke");
     }
 
     if (fillPosition == 0) fillPosition = position++;
     if (strokePosition == 0) strokePosition = position++;
+    if (markersPosition == 0) markersPosition = position;
 
-    return fillPosition < strokePosition;
+    return {strokePosition < fillPosition, markersPosition};
 }
 
 #define _PARSE_TAG(Type, Name, Name1, Tags_Array, Default)                      \
@@ -733,6 +736,14 @@ static void _handleMaskTypeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node,
     node->node.mask.type = _toMaskType(value);
 }
 
+template<int index>
+static void _handleMarkerAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    auto id = svgParseUrlId(value);
+    if (id) ctx->markers.push({nullptr, id});
+    node->style->markers[index] = id ? ctx->markers.count : 0;
+}
+
 static void _handleVisibilityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->hidden = STR_AS(value, "hidden") || STR_AS(value, "collapse");
@@ -889,6 +900,9 @@ static constexpr struct
     STYLE_DEF(clip-path, ClipPath, SvgStyleFlags::ClipPath),
     STYLE_DEF(mask, Mask, SvgStyleFlags::Mask),
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
+    {"marker-start", sizeof("marker-start"), _handleMarkerAttr<0>, SvgStyleFlags::MarkerStart},
+    {"marker-mid", sizeof("marker-mid"), _handleMarkerAttr<1>, SvgStyleFlags::MarkerMid},
+    {"marker-end", sizeof("marker-end"), _handleMarkerAttr<2>, SvgStyleFlags::MarkerEnd},
     STYLE_DEF(visibility, Visibility, SvgStyleFlags::Visibility),
     STYLE_DEF(clip-rule, ClipRule, SvgStyleFlags::ClipRule),
     STYLE_DEF(display, Display, SvgStyleFlags::Display),
@@ -964,6 +978,11 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     if (!style && STR_AS(key, "transform")) {
         if (!(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
         return true;
+    }
+    if (style && STR_AS(key, "marker")) {
+        _parseStyleAttr(ctx, "marker-start", value, true);
+        _parseStyleAttr(ctx, "marker-mid", value, true);
+        return _parseStyleAttr(ctx, "marker-end", value, true);
     }
     if (!style && STR_AS(key, "pathLength")) {
         node->style->stroke.dash.pathLength = toFloat(value, nullptr);
@@ -1134,7 +1153,7 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
 {
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
-    auto symbol = &node->node.symbol;
+    auto symbol = node->type == SvgNodeType::Marker ? &node->node.marker.view : &node->node.symbol;
 
     if (STR_AS(key, "x")) symbol->x = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal, &symbol->isPercentage[0]);
     else if (STR_AS(key, "y")) symbol->y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical, &symbol->isPercentage[1]);
@@ -1321,6 +1340,43 @@ static SvgNode* _createSymbolNode(SvgParserContext* ctx, SvgNode* parent, const 
     func(buf, bufLength, _attrParseSymbolNode, ctx);
 
     return ctx->parser->node;
+}
+
+static bool _attrParseMarkerNode(void* data, const char* key, const char* value)
+{
+    auto ctx = static_cast<SvgParserContext*>(data);
+    auto& marker = ctx->parser->node->node.marker;
+    if (STR_AS(key, "markerUnits")) marker.userSpace = STR_AS(value, "userSpaceOnUse");
+    else if (STR_AS(key, "markerWidth")) marker.view.w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
+    else if (STR_AS(key, "markerHeight")) marker.view.h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
+    else if (STR_AS(key, "refX")) marker.view.x = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
+    else if (STR_AS(key, "refY")) marker.view.y = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
+    else if (STR_AS(key, "orient")) {
+        marker.reverse = STR_AS(value, "auto-start-reverse");
+        marker.autoOrient = marker.reverse || STR_AS(value, "auto");
+        if (!marker.autoOrient) {
+            char* unit;
+            auto angle = toFloat(value, &unit);
+            if (STR_AS(unit, "rad")) angle = tvg::rad2deg(angle);
+            else if (STR_AS(unit, "turn")) angle *= 360.0f;
+            else if (STR_AS(unit, "grad")) angle *= 0.9f;
+            if (std::isfinite(angle)) marker.angle = angle;
+        }
+    } else if (STR_AS(key, "viewBox") || STR_AS(key, "preserveAspectRatio") || STR_AS(key, "overflow")) {
+        return _attrParseSymbolNode(data, key, value);
+    } else return _attrParseGNode(data, key, value);
+    return true;
+}
+
+static SvgNode* _createMarkerNode(SvgParserContext* ctx, SvgNode* parent, const char* buf, unsigned bufLength, parseAttributes func)
+{
+    auto node = ctx->parser->node = _createNode(parent, SvgNodeType::Marker);
+    auto& view = node->node.marker.view;
+    view.w = view.h = 3.0f;
+    view.align = AspectRatioAlign::XMidYMid;
+    view.meetOrSlice = AspectRatioMeetOrSlice::Meet;
+    func(buf, bufLength, _attrParseMarkerNode, ctx);
+    return node;
 }
 
 static void _filterInput(const SvgFilterNode& filter, uint32_t count, const char* value, SvgFilterNode::Result& input, bool single = false)
@@ -2175,6 +2231,7 @@ static constexpr struct
     {"mask", sizeof("mask"), _createMaskNode},
     {"clipPath", sizeof("clipPath"), _createClipPathNode},
     {"style", sizeof("style"), _createCssStyleNode},
+    {"marker", sizeof("marker"), _createMarkerNode},
     {"symbol", sizeof("symbol"), _createSymbolNode},
     {"filter", sizeof("filter"), _createFilterNode},
     {"pattern", sizeof("pattern"), _createPatternNode}};
@@ -2836,6 +2893,9 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
     if (!child->curColorSet) {
         child->color = parent->color;
         child->curColorSet = parent->curColorSet;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!(child->flags & markerFlags[i])) child->markers[i] = parent->markers[i];
     }
     if (!(child->flags & SvgStyleFlags::Visibility)) child->hidden = parent->hidden;
     if (!(child->flags & SvgStyleFlags::ClipRule)) child->clipRule = parent->clipRule;
@@ -3729,6 +3789,8 @@ void SvgLoader::run(unsigned tid)
                     if (defs) cssUpdateStyle(defs, ctx.cssStyle);
                 }
 
+                for (auto& p : ctx.markers)
+                    p.node = _resolveUrl(p.id, SvgNodeType::Marker, ctx.doc, defs);
                 _updateComposite(ctx.doc, ctx.doc, defs);
                 if (defs) _updateComposite(defs, ctx.doc, defs);
                 for (auto& p : ctx.filterFunctions)
@@ -3778,6 +3840,9 @@ void SvgParserContext::clear(bool all)
     }
     gradients.reset();
     gradientStack.reset();
+    for (auto& marker : markers)
+        tvg::free(marker.id);
+    markers.reset();
     for (auto& p : filterFunctions)
         tvg::free(p.url);
     filterFunctions.reset();

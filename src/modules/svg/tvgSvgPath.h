@@ -25,6 +25,6 @@
 
 #include "tvgRender.h"
 
-bool svgPathToShape(const char* svgPath, RenderPath& out);
+bool svgPathToShape(const char* svgPath, RenderPath& out, Array<uint32_t>* arcJoins);
 
 #endif //_TVG_SVG_PATH_H_

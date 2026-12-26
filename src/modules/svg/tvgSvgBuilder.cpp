@@ -38,7 +38,7 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
-static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox);
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox, Array<uint32_t>* arcJoins = nullptr);
 static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath);
 static Paint* _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
@@ -47,7 +47,7 @@ static Matrix _calculateAspectRatioMatrix(AspectRatioAlign align, AspectRatioMee
 
 static inline bool _isGroupType(SvgNodeType type)
 {
-    if (type == SvgNodeType::Doc || type == SvgNodeType::Viewport || type == SvgNodeType::G || type == SvgNodeType::Use || type == SvgNodeType::ClipPath || type == SvgNodeType::Symbol || type == SvgNodeType::Filter) return true;
+    if (type == SvgNodeType::Doc || type == SvgNodeType::Marker || type == SvgNodeType::Viewport || type == SvgNodeType::G || type == SvgNodeType::Use || type == SvgNodeType::ClipPath || type == SvgNodeType::Symbol || type == SvgNodeType::Filter) return true;
     return false;
 }
 
@@ -772,7 +772,107 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
     else vg->strokeFill(color.r, color.g, color.b, MULTIPLY(style->stroke.opacity, color.a));
 }
 
-static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, const Box& vBox, const string& svgPath, bool clip)
+static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, const string& svgPath, const Array<uint32_t>& arcJoins)
+{
+    auto refs = node->style->markers;
+    if ((!refs[0] && !refs[1] && !refs[2]) || ctx.markerDepth >= 16) return nullptr;
+
+    auto& cmds = to<ShapeImpl>(shape)->rs.path.cmds;
+    auto pts = to<ShapeImpl>(shape)->rs.path.pts.data;
+    if (cmds.count < 2) return nullptr;
+
+    Scene* scene = nullptr;
+    auto draw = [&](int index, Point point, float angle) {
+        if (!refs[index] || ctx.markerCount >= 100000) return;
+        auto target = ctx.markers[refs[index] - 1].node;
+        if (!target) return;
+        auto& marker = target->node.marker;
+        auto& view = marker.view;
+        auto scale = marker.userSpace ? 1.0f : node->style->stroke.width;
+        if (marker.applying || view.w <= 0 || view.h <= 0 || scale <= 0) return;
+
+        auto box = view.hasViewBox ? Box{view.vx, view.vy, view.vw, view.vh} : Box{0, 0, view.w, view.h};
+        if (!_validBox(box)) return;
+        auto fit = _calculateAspectRatioMatrix(view.align, view.meetOrSlice, view.w, view.h, box);
+        Matrix m = {scale, 0, point.x, 0, scale, point.y, 0, 0, 1};
+        if (index == 0 && marker.reverse) angle += 180.0f;
+        tvg::rotate(&m, marker.autoOrient ? angle : marker.angle);
+        tvg::translateR(&m, -(Point{view.x, view.y} * fit));
+
+        marker.applying = true;
+        ++ctx.markerDepth;
+        ++ctx.markerCount;
+        Paint* item = _sceneBuildHelper(ctx, target, box, svgPath, false, 0);
+        --ctx.markerDepth;
+        marker.applying = false;
+        item = _transformClip(item, m * fit);
+        if (!view.overflowVisible) item->clip(_rectClip({0, 0, view.w, view.h}, m));
+        if (!scene) scene = Scene::gen();
+        scene->add(item);
+    };
+
+    auto bisect = [](float incoming, float outgoing) {
+        // opposite directions take the bisector on the counterclockwise side of the incoming one
+        constexpr auto limit = 180.0f * (1.0f - FLOAT_EPSILON);
+        auto delta = outgoing - incoming;
+        if (delta >= limit) delta -= 360.0f;
+        else if (delta < limit - 360.0f) delta += 360.0f;
+        return incoming + delta * 0.5f;
+    };
+    auto start = *pts++;
+    auto point = start;
+    auto atStart = [&](const Point& p) {
+        return tvg::length(p, start) <= FLOAT_EPSILON * std::max(1.0f, tvg::length(start));
+    };
+    float incoming = 0, first = 0;
+    uint32_t join = 0;
+    for (uint32_t i = 1; i < cmds.count; ++i) {
+        auto cmd = cmds[i];
+        if (cmd == PathCommand::MoveTo) {
+            draw(1, point, incoming);
+            point = start = *pts++;
+            continue;
+        }
+        auto end = (cmd == PathCommand::Close) ? start : pts[cmd == PathCommand::CubicTo ? 2 : 0];
+        auto out = end - point;
+        auto in = out;
+        if (cmd == PathCommand::CubicTo) {
+            if (pts[0] != point) out = pts[0] - point;
+            else if (pts[1] != point) out = pts[1] - point;
+            if (pts[1] != end) in = end - pts[1];
+            else if (pts[0] != end) in = end - pts[0];
+            pts += 3;
+        } else if (cmd == PathCommand::LineTo) ++pts;
+        if (cmd == PathCommand::Close && atStart(point)) {
+            incoming = first;
+            continue;
+        }
+        auto angle = rad2deg(tvg::atan(out));
+        if (cmds[i - 1] == PathCommand::MoveTo) {
+            // the start of a closed subpath takes its closing segment into account, find the last point apart from the start
+            auto last = pts;
+            for (auto j = i + 1; j < cmds.count && cmds[j] != PathCommand::MoveTo; ++j) {
+                if (cmds[j] == PathCommand::Close) {
+                    auto prev = last - 1;
+                    while (prev > pts - 1 && atStart(*prev))
+                        --prev;
+                    if (!atStart(*prev)) angle = bisect(rad2deg(tvg::atan(start - *prev)), angle);
+                    break;
+                }
+                last += cmds[j] == PathCommand::CubicTo ? 3 : 1;
+            }
+            first = angle;
+        } else angle = bisect(incoming, angle);
+        if (join < arcJoins.count && arcJoins[join] == i) ++join;
+        else draw(i == 1 ? 0 : 1, point, angle);
+        incoming = cmd == PathCommand::Close ? first : rad2deg(tvg::atan(in));
+        point = end;
+    }
+    draw(2, point, incoming);
+    return scene;
+}
+
+static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, const Box& vBox, const string& svgPath, bool clip, const Array<uint32_t>& arcJoins)
 {
     SvgStyleProperty* style = node->style;
 
@@ -797,7 +897,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     } else if (style->fill.paint.pattern) {
         if (auto patternPaint = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath)) {
             vg->fillRule(style->fill.fillRule);
-            vg->order(!style->paintOrder);
+            vg->order(style->paintOrder.strokeFirst);
             _applyStroke(style, vg, vBox, ctx.parser->global);
             auto patternScene = Scene::gen();
             patternScene->add(patternPaint);
@@ -815,7 +915,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     }
 
     vg->fillRule(style->fill.fillRule);
-    vg->order(!style->paintOrder);
+    vg->order(style->paintOrder.strokeFirst);
     vg->opacity(style->opacity);
 
     if (node->type == SvgNodeType::G || node->type == SvgNodeType::Use) {
@@ -825,18 +925,37 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
 
     _applyStroke(style, vg, vBox, ctx.parser->global);
 
-    //apply transform after the local space shape bbox for gradient acquisition
-    if (node->transform && !clip) vg->transform(*node->transform);
+    Paint* content = vg;
+    if (auto markers = _buildMarkers(ctx, node, vg, svgPath, arcJoins)) {
+        auto group = Scene::gen();
+        vg->opacity(255);
+        auto order = style->paintOrder;
+        if (order.markers == 1) group->add(markers);
+        if (order.markers == 2) {
+            auto stroke = static_cast<Shape*>(vg->duplicate());
+            stroke->fill(0, 0, 0, 0);
+            vg->strokeWidth(0);
+            group->add(order.strokeFirst ? stroke : vg);
+            group->add(markers);
+            group->add(order.strokeFirst ? vg : stroke);
+        } else group->add(vg);
+        if (order.markers == 3) group->add(markers);
+        group->opacity(style->opacity);
+        content = group;
+    }
 
-    return _applyEffects(ctx, vg, node, vBox, svgPath, _nodeTransform(node, vBox));
+    //apply transform after the local space shape bbox for gradient acquisition
+    if (node->transform && !clip) content->transform(*node->transform);
+
+    return _applyEffects(ctx, content, node, vBox, svgPath, _nodeTransform(node, vBox));
 }
 
-static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox)
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox, Array<uint32_t>* arcJoins)
 {
     switch (node->type) {
         case SvgNodeType::Path: {
             if (node->node.path.path) {
-                if (!svgPathToShape(node->node.path.path, to<ShapeImpl>(shape)->rs.path)) {
+                if (!svgPathToShape(node->node.path.path, to<ShapeImpl>(shape)->rs.path, arcJoins)) {
                     TVGERR("SVG", "Invalid path information.");
                     return false;
                 }
@@ -900,11 +1019,12 @@ static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox)
 static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
 {
     auto shape = Shape::gen();
-    if (!_recognizeShape(node, shape, vBox)) {
+    Array<uint32_t> arcJoins;
+    if (!_recognizeShape(node, shape, vBox, node->style->markers[1] ? &arcJoins : nullptr)) {
         Paint::rel(shape);
         return nullptr;
     }
-    return _applyProperty(ctx, node, shape, vBox, svgPath, false);
+    return _applyProperty(ctx, node, shape, vBox, svgPath, false, arcJoins);
 }
 
 static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
@@ -1411,7 +1531,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             scene->transform(*node->transform);
         }
     }
-    if (!node->style->display || node->style->opacity == 0) return scene;
+    if ((!node->style->display && !mask && node->type != SvgNodeType::Marker) || node->style->opacity == 0) return scene;
     if (node->type == SvgNodeType::Use && node->node.use.symbol && !_validBox(viewBox)) return scene;
 
     auto layer = scene;
@@ -1432,7 +1552,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     for (auto child : node->child) {
         if (!child->style->display) continue;
         Paint* paint = nullptr;
-        if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) continue;
+        if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Marker || child->type == SvgNodeType::Pattern) continue;
         if (_isGroupType(child->type)) {
             if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, viewBox, svgPath, depth + 1);
             else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, viewBox, svgPath, false, depth + 1);
@@ -1464,7 +1584,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
 
 static Paint* _buildPatternChild(SvgParserContext& ctx, SvgNode* child, const Box& vBox, const string& svgPath)
 {
-    if (!child->style->display || child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) return nullptr;
+    if (!child->style->display || child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Marker || child->type == SvgNodeType::Pattern) return nullptr;
     if (_isGroupType(child->type)) {
         if (child->type == SvgNodeType::Use) return _useBuildHelper(ctx, child, vBox, svgPath, 0);
         if (child->type != SvgNodeType::Symbol) return _sceneBuildHelper(ctx, child, vBox, svgPath, false, 0);
@@ -1689,6 +1809,7 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
             for (auto& p : ctx.access)
                 tvg::free(p.name);
             ctx.access.clear();
+            ctx.markerCount = 0;
             docNode = _sceneBuildHelper(ctx, ctx.doc, vBox, svgPath, false, 0);
         }
     }
