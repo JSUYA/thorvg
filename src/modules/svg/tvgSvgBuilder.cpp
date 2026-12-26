@@ -1531,7 +1531,7 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             scene->transform(*node->transform);
         }
     }
-    if ((!node->style->display && !mask && node->type != SvgNodeType::Marker) || node->style->opacity == 0) return scene;
+    if (!mask && ((!node->style->display && node->type != SvgNodeType::Marker) || node->style->opacity == 0)) return scene;
     if (node->type == SvgNodeType::Use && node->node.use.symbol && !_validBox(viewBox)) return scene;
 
     auto layer = scene;
@@ -1573,50 +1573,13 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             layer->add(paint);
         }
     }
-    scene->opacity(node->style->opacity);
+    if (!mask) scene->opacity(node->style->opacity);
     if (isolate) scene->blend(BlendMethod::Composition);
 
     if (node->type != SvgNodeType::Viewport) return (Scene*)_applyEffects(ctx, scene, node, vBox, svgPath, _nodeTransform(node, vBox));
 
     auto transform = layer == scene ? scene->transform() : scene->transform() * layer->transform();
     return (Scene*)_applyEffects(ctx, scene, node, viewBox, svgPath, transform);
-}
-
-static Paint* _buildPatternChild(SvgParserContext& ctx, SvgNode* child, const Box& vBox, const string& svgPath)
-{
-    if (!child->style->display || child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Marker || child->type == SvgNodeType::Pattern) return nullptr;
-    if (_isGroupType(child->type)) {
-        if (child->type == SvgNodeType::Use) return _useBuildHelper(ctx, child, vBox, svgPath, 0);
-        if (child->type != SvgNodeType::Symbol) return _sceneBuildHelper(ctx, child, vBox, svgPath, false, 0);
-        return nullptr;
-    }
-    if (child->style->hidden && child->type != SvgNodeType::Text) return nullptr;
-    if (child->type == SvgNodeType::Image) return _imageBuildHelper(ctx, child, vBox, svgPath);
-    if (child->type == SvgNodeType::Text) return _textBuildHelper(ctx, child, vBox, svgPath);
-    if (child->type == SvgNodeType::Mask) return nullptr;
-    return _shapeBuildHelper(ctx, child, vBox, svgPath);
-}
-
-static Paint* _buildBaseTile(SvgParserContext& ctx, SvgNode* patternNode, const Box& vBox, const string& svgPath)
-{
-    Paint* paint = nullptr;
-    Scene* tileScene = nullptr;
-    for (auto& p : patternNode->child) {
-        auto child = _buildPatternChild(ctx, p, vBox, svgPath);
-        if (!child) continue;
-        if (!paint && !tileScene) {
-            paint = child;
-            continue;
-        }
-        if (!tileScene) {
-            tileScene = Scene::gen();
-            tileScene->add(paint);
-            paint = nullptr;
-        }
-        tileScene->add(child);
-    }
-    if (tileScene) return tileScene;
-    return paint;
 }
 
 static bool _patternCellRect(const SvgPatternNode& pat, const Box& bbox, const Box& view, Box& cell)
@@ -1693,18 +1656,25 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
 
     pat.applying = true;
 
+    auto accessible = ctx.accessible;
+    ctx.accessible = false;
     ctx.patternTiles = tiles;
-    auto base = _buildBaseTile(ctx, pat.content, vBox, svgPath);
+    Paint* base = _sceneBuildHelper(ctx, pat.content, vBox, svgPath, true, 0);
     ctx.patternTiles = enclosing;
+    ctx.accessible = accessible;
     auto tilesScene = Scene::gen();
     if (base) {
+        base = _transformClip(base, contentTransform);
+        auto bounds = _bounds(base);
+        if (bounds.x < 0.0f || bounds.y < 0.0f || bounds.x + bounds.w > cell.w || bounds.y + bounds.h > cell.h) base->clip(_rectClip({0, 0, cell.w, cell.h}, tvg::identity()));
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
                 auto copy = base->duplicate();
                 if (!copy) continue;
-                Matrix tileTransform = Matrix{1, 0, startX + c * cell.w, 0, 1, startY + r * cell.h, 0, 0, 1} * contentTransform;
+                Matrix tileTransform = {1, 0, startX + c * cell.w, 0, 1, startY + r * cell.h, 0, 0, 1};
                 if (pat.transform) tileTransform = *pat.transform * tileTransform;
                 copy->transform(tileTransform * copy->transform());
+                if (auto clip = copy->clip()) clip->transform(tileTransform);
                 tilesScene->add(copy);
             }
         }
