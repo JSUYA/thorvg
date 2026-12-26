@@ -423,9 +423,11 @@ struct SvgGaussianBlurNode
 struct SvgFilterNode
 {
     Box box;
+    uint32_t background;
     bool isPercentage[4];
     bool filterUserSpace;
     bool primitiveUserSpace;
+    bool unsupported;
 };
 
 struct SvgPatternNode

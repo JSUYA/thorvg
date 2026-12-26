@@ -1030,6 +1030,8 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
 
     if (STR_AS(key, "id")) {
         _copyId(&node->id, value);
+    } else if (STR_AS(key, "in") && STR_AS(value, "SourceGraphic")) {
+        if (node->parent && node->parent->type == SvgNodeType::Filter && node->parent->child.count == 1) node->parent->node.filter.unsupported = false;
     } else if (STR_AS(key, "stdDeviation")) {
         svgParseGaussianBlurStdDeviation(&value, &gaussianBlur->stdDevX, &gaussianBlur->stdDevY);
     } else if (STR_AS(key, "edgeMode")) {
@@ -2937,6 +2939,44 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     }
 }
 
+static void _checkFilterPrimitive(SvgNode* parent, const char* tag, const char* attrs, unsigned length)
+{
+    auto& filter = parent->node.filter;
+    // A color adjustment alone does not replace the geometry of a blurred source.
+    if (!filter.unsupported && !parent->child.empty()) {
+        if (STR_AS(tag, "feColorMatrix") || STR_AS(tag, "feComponentTransfer") || !strncmp(tag, "feFunc", 6)) return;
+        if (STR_AS(tag, "feBlend")) {
+            bool overSource = false;
+            xmlParseAttributes(attrs, length, [](void* data, const char* key, const char* value) {
+                if (STR_AS(key, "in2")) *static_cast<bool*>(data) = STR_AS(value, "SourceGraphic");
+                return true; }, &overSource);
+            if (overSource) return;
+        }
+    }
+    auto background = filter.background;
+    auto flood = !filter.unsupported && STR_AS(tag, "feFlood");
+    auto blend = background && STR_AS(tag, "feBlend");
+    filter.background = 0;
+    filter.unsupported = true;
+    if (!parent->child.empty() || (!flood && !blend)) return;
+
+    // Blending SourceGraphic over a transparent flood preserves the input of a subsequent blur.
+    struct Primitive
+    {
+        uint32_t result, in2;
+        bool transparent, source;
+    } primitive{};
+    xmlParseAttributes(attrs, length, [](void* data, const char* key, const char* value) {
+        auto& p = *static_cast<Primitive*>(data);
+        if (STR_AS(key, "result")) p.result = Accessor::id(value);
+        else if (STR_AS(key, "flood-opacity")) p.transparent = _toOpacity(value) == 0;
+        else if (STR_AS(key, "in")) p.source = STR_AS(value, "SourceGraphic");
+        else if (STR_AS(key, "in2")) p.in2 = Accessor::id(value);
+        return true; }, &primitive);
+    if (flood && primitive.transparent) filter.background = primitive.result;
+    if (blend && primitive.source && primitive.in2 == background) filter.unsupported = false;
+}
+
 static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, unsigned int length, bool empty)
 {
     const char* attrs = nullptr;
@@ -3044,6 +3084,9 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         }
         if (!empty) ctx->gradientStack.push(gradient);
     } else {
+        if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Filter && !strncmp(tagName, "fe", 2)) {
+            _checkFilterPrimitive(ctx->stack.last(), tagName, attrs, attrsLength);
+        }
         if (!isIgnoreUnsupportedLogElements(tagName)) TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tagName);
     }
 }
