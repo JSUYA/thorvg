@@ -3047,6 +3047,7 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
         *to->transform = *from->transform;
     }
     to->excluded = from->excluded;
+    to->xmlSpace = from->xmlSpace;
     //Copy style attribute
     auto style = to->style;
     *style = *from->style;
@@ -3224,41 +3225,25 @@ static int _svgLoaderParserXmlTagName(const char* content, char* tagName, unsign
     return sz;
 }
 
-static bool _hasTspanChild(const SvgNode* node, const SvgNode* exclude = nullptr)
+static bool _hasTspanChild(const SvgNode* node)
 {
     for (auto& p : node->child) {
-        if (p == exclude) continue;
         if (p->type == SvgNodeType::Tspan && (p->node.text.text || !p->child.empty())) return true;
     }
     return false;
 }
 
 
-static void _spliceTspanClose(SvgParserContext* ctx)
-{
-    auto cur = ctx->parser->node;
-    if (!cur || cur->type != SvgNodeType::Tspan) return;
-
-    auto& t = cur->node.text;
-    bool unpositioned = (t.x == FLT_MAX && t.y == FLT_MAX && t.dx == 0.0f && t.dy == 0.0f);
-    bool noOverride = (cur->xmlSpace == SvgXmlSpace::None && cur->style->flags == SvgStyleFlags::None && cur->style->fill.flags == SvgFillFlags::None);
-
-    auto splice = t.text && unpositioned && noOverride && !cur->excluded && cur->parent && (cur->parent->type == SvgNodeType::Text || cur->parent->type == SvgNodeType::Tspan) && cur->child.empty() && !_hasTspanChild(cur->parent, cur);
-
-    if (splice) {
-        auto& parentText = cur->parent->node.text;
-        parentText.text = append(parentText.text, t.text, strlen(t.text));
-        tvg::free(t.text);
-        t.text = nullptr;
-    }
-    ctx->parser->node = cur->parent;
-}
-
 static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content, unsigned int length)
 {
     char tagName[20] = "";
     auto sz = _svgLoaderParserXmlTagName(content, tagName, sizeof(tagName));
-    if (sz < 0 || (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a"))) return;
+    if (sz < 0) return;
+    if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "a"))) {
+        auto node = ctx->parser->node;
+        if (node->type == SvgNodeType::Tspan) ctx->parser->node = node->parent;
+        return;
+    }
 
     if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::GaussianBlur) {
         ctx->stack.pop();
@@ -3290,11 +3275,6 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
             ctx->gradientStack.pop();
             return;
         }
-    }
-
-    if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "tspan")) {
-        _spliceTspanClose(ctx);
-        return;
     }
 
     for (unsigned int i = 0; i < sizeof(graphicsTags) / sizeof(graphicsTags[0]); i++) {
@@ -3379,7 +3359,6 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         return;
     }
 
-    if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a")) return;
     // The header pass already parsed and pushed the outermost SVG.
     if (content == ctx->doc->tag) {
         ctx->stack.clear();
@@ -3390,7 +3369,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
     if (parent && parent->type == SvgNodeType::Filter && !strncmp(tagName, "fe", 2)) {
         node = _createFilterPrimitive(ctx, parent, tagName, attrs, attrsLength);
         if (!empty) ctx->stack.push(node);
-    } else if ((method = _findGroupFactory(tagName))) {
+    } else if (!(ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a")) && (method = _findGroupFactory(tagName))) {
         //Group
         if (empty && (STR_AS(tagName, "svg") || STR_AS(tagName, "style"))) return;
         if (!ctx->doc) {
@@ -3426,7 +3405,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
 
         if (!node) return;
         if (!empty) ctx->stack.push(node);
-    } else if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "tspan")) {
+    } else if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "a"))) {
         parent = ctx->parser->node;
         node = _createTspanNode(ctx, parent, attrs, attrsLength, xmlParseAttributes);
         if (empty) ctx->parser->node = parent;
