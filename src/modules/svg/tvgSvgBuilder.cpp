@@ -716,7 +716,7 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
 
     auto picture = Picture::gen();
 
-    const char* href = node->node.image.href;
+    auto href = node->node.image.href;
     if (!strncmp(href, "data:", sizeof("data:") - 1)) {
         href += sizeof("data:") - 1;
         char* decoded = nullptr;

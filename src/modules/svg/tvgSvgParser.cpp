@@ -371,12 +371,14 @@ static constexpr struct
     imageMimeTypeEncoding encoding;
 } imageMimeTypes[] = {
     {"jpeg", sizeof("jpeg"), imageMimeTypeEncoding::base64},
+    {"jpg", sizeof("jpg"), imageMimeTypeEncoding::base64},
+    {"gif", sizeof("gif"), imageMimeTypeEncoding::base64},
     {"png", sizeof("png"), imageMimeTypeEncoding::base64},
     {"webp", sizeof("webp"), imageMimeTypeEncoding::base64},
     {"svg+xml", sizeof("svg+xml"), imageMimeTypeEncoding::base64 | imageMimeTypeEncoding::utf8},
 };
 
-static bool _isValidImageMimeTypeAndEncoding(const char** href, const char** mimetype, imageMimeTypeEncoding* encoding)
+static bool _isValidImageMimeTypeAndEncoding(char** href, const char** mimetype, imageMimeTypeEncoding* encoding)
 {
     if (strncasecmp(*href, "image/", sizeof("image/") - 1)) return false;  // not allowed mime type
     *href += sizeof("image/") - 1;
@@ -722,15 +724,31 @@ const char* svgParseFontFamily(const char* p, char* dst)
     return p;
 }
 
-const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size)
+// Strip the white space in place, b64Decode() accepts it only between the groups of four characters
+static size_t _decodeBase64(char* src, char** decoded)
 {
+    auto end = src;
+    for (auto p = src; *p; ++p) {
+        if (!isspace((unsigned char)*p)) *end++ = *p;
+    }
+    *end = '\0';
+    return b64Decode(src, end - src, decoded);
+}
+
+const char* svgParseImageDataUri(char* href, char** decoded, size_t& size)
+{
+    if (!strncasecmp(href, ";base64,", sizeof(";base64,") - 1)) {
+        size = _decodeBase64(href + sizeof(";base64,") - 1, decoded);
+        return "";
+    }
+
     const char* mimetype;
     imageMimeTypeEncoding encoding;
     if (!_isValidImageMimeTypeAndEncoding(&href, &mimetype, &encoding)) return nullptr;
     if (encoding == imageMimeTypeEncoding::utf8) {
         *decoded = svgDecodeUrl(duplicate(href));
         size = strlen(*decoded) + 1;
-    } else size = b64Decode(href, strlen(href), decoded);
+    } else size = _decodeBase64(href, decoded);
     return mimetype;
 }
 
