@@ -2231,7 +2231,8 @@ static constexpr struct
     {"x", SvgParserLengthType::Horizontal, sizeof("x"), offsetof(SvgTextNode, x)},
     {"y", SvgParserLengthType::Vertical, sizeof("y"), offsetof(SvgTextNode, y)},
     {"dx", SvgParserLengthType::Horizontal, sizeof("dx"), offsetof(SvgTextNode, dx)},
-    {"dy", SvgParserLengthType::Vertical, sizeof("dy"), offsetof(SvgTextNode, dy)}};
+    {"dy", SvgParserLengthType::Vertical, sizeof("dy"), offsetof(SvgTextNode, dy)},
+    {"textLength", SvgParserLengthType::Horizontal, sizeof("textLength"), offsetof(SvgTextNode, textLength)}};
 
 static bool _attrPrescanTextFontSize(void* data, const char* key, const char* value)
 {
@@ -2263,6 +2264,7 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _copyId(&node->style->cssClass, value);
+    else if (STR_AS(key, "lengthAdjust")) text->spacingAndGlyphs = STR_AS(value, "spacingAndGlyphs");
     else return _parseStyleAttr(ctx, key, value, false);
 
     return true;
