@@ -256,6 +256,15 @@ static void _appendCircle(Shape* shape, float cx, float cy, float rx, float ry)
     shape->close();
 }
 
+// The values alternate between the horizontal and vertical ones.
+static void _resolvePercentage(void* geometry, const bool* isPercentage, int count, const Box& vBox)
+{
+    auto values = static_cast<float*>(geometry);
+    for (auto i = 0; i < count; ++i) {
+        if (isPercentage[i]) values[i] *= (i & 1) ? vBox.h : vBox.w;
+    }
+}
+
 static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, Paint** clipped)
 {
     Matrix finalTransform;
@@ -308,7 +317,7 @@ static Matrix _useTransform(const SvgNode* node)
     return m;
 }
 
-static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type)
+static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type, const Box& vBox)
 {
     auto m = tvg::identity();
     auto userSpace = (type == SvgNodeType::Mask) ? compNode->node.mask.maskContentUserSpace : compNode->node.clip.userSpace;
@@ -331,7 +340,8 @@ static Matrix _compositionTransform(Paint* content, const SvgNode* node, const S
             bbox = _bounds(content);
             content->transform(prevTransform);
         } else if (node->type == SvgNodeType::Image && node->node.image.hasWidth && node->node.image.hasHeight) {
-            auto& image = node->node.image;
+            auto image = node->node.image;
+            _resolvePercentage(&image, image.isPercentage, 4, vBox);
             bbox = {image.x, image.y, image.w, image.h};
         } else {
             bbox = _bounds(content);
@@ -374,7 +384,7 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
         return false;
     }
 
-    unionRegion->transform(_compositionTransform(content, node, clipNode, SvgNodeType::ClipPath));
+    unionRegion->transform(_compositionTransform(content, node, clipNode, SvgNodeType::ClipPath, vBox));
     *region = unionRegion;
     return true;
 }
@@ -414,7 +424,7 @@ static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, c
         auto& maskData = maskNode->node.mask;
         auto nodeTransform = (node->type == SvgNodeType::Use) ? _useTransform(node) : (node->transform ? *node->transform : tvg::identity());
         if (!maskData.maskContentUserSpace) {
-            Matrix finalTransform = _compositionTransform(content, node, maskNode, SvgNodeType::Mask);
+            Matrix finalTransform = _compositionTransform(content, node, maskNode, SvgNodeType::Mask, vBox);
             mask->transform(finalTransform);
         } else if (!tvg::identity((const Matrix*)(&nodeTransform))) {
             mask->transform(nodeTransform);
@@ -650,8 +660,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     return _applyBlend(p, node);
 }
 
-
-static bool _recognizeShape(SvgNode* node, Shape* shape)
+static bool _recognizeShape(SvgNode* node, Shape* shape, const Box& vBox)
 {
     switch (node->type) {
         case SvgNodeType::Path: {
@@ -664,7 +673,9 @@ static bool _recognizeShape(SvgNode* node, Shape* shape)
             break;
         }
         case SvgNodeType::Ellipse: {
-            _appendCircle(shape, node->node.ellipse.cx, node->node.ellipse.cy, node->node.ellipse.rx, node->node.ellipse.ry);
+            auto ellipse = node->node.ellipse;
+            _resolvePercentage(&ellipse, ellipse.isPercentage, 4, vBox);
+            _appendCircle(shape, ellipse.cx, ellipse.cy, ellipse.rx, ellipse.ry);
             break;
         }
         case SvgNodeType::Polygon: {
@@ -687,19 +698,25 @@ static bool _recognizeShape(SvgNode* node, Shape* shape)
             break;
         }
         case SvgNodeType::Circle: {
-            _appendCircle(shape, node->node.circle.cx, node->node.circle.cy, node->node.circle.r, node->node.circle.r);
+            auto circle = node->node.circle;
+            _resolvePercentage(&circle, circle.isPercentage, 2, vBox);
+            if (circle.isPercentage[2]) circle.r *= tvg::length({vBox.w, vBox.h}) / sqrtf(2.0f);
+            _appendCircle(shape, circle.cx, circle.cy, circle.r, circle.r);
             break;
         }
         case SvgNodeType::Rect: {
             auto rect = node->node.rect;
+            _resolvePercentage(&rect, rect.isPercentage, 6, vBox);
             if (!rect.hasRx) rect.rx = rect.ry;
             if (!rect.hasRy) rect.ry = rect.rx;
             _appendRect(shape, rect.x, rect.y, rect.w, rect.h, rect.rx, rect.ry);
             break;
         }
         case SvgNodeType::Line: {
-            shape->moveTo(node->node.line.x1, node->node.line.y1);
-            shape->lineTo(node->node.line.x2, node->node.line.y2);
+            auto line = node->node.line;
+            _resolvePercentage(&line, line.isPercentage, 4, vBox);
+            shape->moveTo(line.x1, line.y1);
+            shape->lineTo(line.x2, line.y2);
             break;
         }
         default: {
@@ -712,7 +729,7 @@ static bool _recognizeShape(SvgNode* node, Shape* shape)
 static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
 {
     auto shape = Shape::gen();
-    if (!_recognizeShape(node, shape)) {
+    if (!_recognizeShape(node, shape, vBox)) {
         Paint::rel(shape);
         return nullptr;
     }
@@ -724,7 +741,7 @@ static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape,
     uint32_t currentPtsCnt;
     shape->path(nullptr, nullptr, nullptr, &currentPtsCnt);
 
-    if (!_recognizeShape(node, shape)) return false;
+    if (!_recognizeShape(node, shape, vBox)) return false;
 
     //The 'transform' matrix has higher priority than the node->transform, since it already contains it
     auto m = transform ? transform : (node->transform ? node->transform : nullptr);
@@ -786,7 +803,8 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
     }
 
     float w, h;
-    auto& image = node->node.image;
+    auto image = node->node.image;
+    _resolvePercentage(&image, image.isPercentage, 4, vBox);
     if (picture->size(&w, &h) != Result::Success || w <= 0 || h <= 0 || (image.hasWidth && image.w <= 0) || (image.hasHeight && image.h <= 0)) {
         Paint::rel(picture);
         return nullptr;
@@ -1430,7 +1448,7 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     }
 
     auto clipper = Shape::gen();
-    if (!_recognizeShape(node, clipper)) {
+    if (!_recognizeShape(node, clipper, vBox)) {
         pat.applying = false;
         Paint::rel(tilesScene);
         Paint::rel(clipper);

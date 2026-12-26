@@ -123,12 +123,15 @@ static bool _isPercentage(const char* end)
 }
 
 // According to https://www.w3.org/TR/SVG/coords.html#Units
-static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthType type)
+static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthType type, bool* percentage = nullptr)
 {
     char* end = nullptr;
     auto parsedValue = toFloat(str, &end);
 
-    if (_isPercentage(end)) {
+    auto relative = _isPercentage(end);
+    if (percentage) *percentage = relative;
+    if (relative) {
+        if (percentage) return parsedValue / 100.0f;
         if (type == SvgParserLengthType::Vertical) return (parsedValue / 100.0f) * parser->global.h;
         if (type == SvgParserLengthType::Horizontal) return (parsedValue / 100.0f) * parser->global.w;
         if (type == SvgParserLengthType::Diagonal) return (sqrtf(powf(parser->global.w, 2) + powf(parser->global.h, 2)) / sqrtf(2.0f)) * (parsedValue / 100.0f);
@@ -1357,7 +1360,7 @@ static bool _attrParseCircleNode(void* data, const char* key, const char* value)
     array = (unsigned char*)circle;
     for (unsigned int i = 0; i < sizeof(circleTags) / sizeof(circleTags[0]); i++) {
         if (circleTags[i].sz - 1 == sz && !strncmp(circleTags[i].tag, key, sz)) {
-            *((float*)(array + circleTags[i].offset)) = _toFloat(ctx->parser, value, circleTags[i].type);
+            *((float*)(array + circleTags[i].offset)) = _toFloat(ctx->parser, value, circleTags[i].type, &circle->isPercentage[i]);
             return true;
         }
     }
@@ -1409,7 +1412,7 @@ static bool _attrParseEllipseNode(void* data, const char* key, const char* value
     array = (unsigned char*)ellipse;
     for (unsigned int i = 0; i < sizeof(ellipseTags) / sizeof(ellipseTags[0]); i++) {
         if (ellipseTags[i].sz - 1 == sz && !strncmp(ellipseTags[i].tag, key, sz)) {
-            *((float*)(array + ellipseTags[i].offset)) = _toFloat(ctx->parser, value, ellipseTags[i].type);
+            *((float*)(array + ellipseTags[i].offset)) = _toFloat(ctx->parser, value, ellipseTags[i].type, &ellipse->isPercentage[i]);
             return true;
         }
     }
@@ -1519,7 +1522,7 @@ static bool _attrParseRectNode(void* data, const char* key, const char* value)
     array = (unsigned char*)rect;
     for (unsigned int i = 0; i < sizeof(rectTags) / sizeof(rectTags[0]); i++) {
         if (rectTags[i].sz - 1 == sz && !strncmp(rectTags[i].tag, key, sz)) {
-            auto length = _toFloat(ctx->parser, value, rectTags[i].type);
+            auto length = _toFloat(ctx->parser, value, rectTags[i].type, &rect->isPercentage[i]);
             if (STR_AS(key, "rx") || STR_AS(key, "ry")) {
                 if (length < 0 || STR_AS(value, "auto")) return ret;
                 if (STR_AS(key, "rx")) rect->hasRx = true;
@@ -1578,7 +1581,7 @@ static bool _attrParseLineNode(void* data, const char* key, const char* value)
     array = (unsigned char*)line;
     for (unsigned int i = 0; i < sizeof(lineTags) / sizeof(lineTags[0]); i++) {
         if (lineTags[i].sz - 1 == sz && !strncmp(lineTags[i].tag, key, sz)) {
-            *((float*)(array + lineTags[i].offset)) = _toFloat(ctx->parser, value, lineTags[i].type);
+            *((float*)(array + lineTags[i].offset)) = _toFloat(ctx->parser, value, lineTags[i].type, &line->isPercentage[i]);
             return true;
         }
     }
@@ -1641,7 +1644,7 @@ static bool _attrParseImageNode(void* data, const char* key, const char* value)
         if (imageTags[i].sz - 1 == sz && !strncmp(imageTags[i].tag, key, sz)) {
             if (STR_AS(key, "width")) image->hasWidth = !STR_AS(value, "auto");
             if (STR_AS(key, "height")) image->hasHeight = !STR_AS(value, "auto");
-            *((float*)(array + imageTags[i].offset)) = _toFloat(ctx->parser, value, imageTags[i].type);
+            *((float*)(array + imageTags[i].offset)) = _toFloat(ctx->parser, value, imageTags[i].type, &image->isPercentage[i]);
             return true;
         }
     }

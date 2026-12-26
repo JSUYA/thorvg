@@ -338,22 +338,26 @@ struct SvgUseNode
 struct SvgEllipseNode
 {
     float cx, cy, rx, ry;
+    bool isPercentage[4];
 };
 
 struct SvgCircleNode
 {
     float cx, cy, r;
+    bool isPercentage[3];
 };
 
 struct SvgRectNode
 {
     float x, y, w, h, rx, ry;
     bool hasRx, hasRy;
+    bool isPercentage[6];
 };
 
 struct SvgLineNode
 {
     float x1, y1, x2, y2;
+    bool isPercentage[4];
 };
 
 struct SvgImageNode
@@ -362,6 +366,7 @@ struct SvgImageNode
     char* href;
     AspectRatioAlign align;
     AspectRatioMeetOrSlice meetOrSlice;
+    bool isPercentage[4];
     bool hasWidth, hasHeight;
 };
 
