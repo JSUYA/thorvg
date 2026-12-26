@@ -532,6 +532,17 @@ static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgG
     }
 }
 
+// The opacity is ignored by a parent with effects and blends the layers of a drop shadow separately, thus it needs a scene of its own.
+static Scene* _groupOpacity(Paint* paint, uint8_t opacity)
+{
+    auto group = Scene::gen();
+    group->add(paint);
+    group->opacity(opacity);
+    auto scene = Scene::gen();
+    scene->add(group);
+    return scene;
+}
+
 static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region, int depth);
 
 static Scene* _filterInput(SvgFilterSource& source, int32_t index, Box& region, int depth, bool isolate = false)
@@ -652,6 +663,8 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
     if (!filterNode || (!filterNode->node.filter.results.empty() && filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported)) return paint;
 
     SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
+    auto opacity = paint->opacity();
+    paint->opacity(255);
 
     auto& filter = filterNode->node.filter;
     source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
@@ -666,7 +679,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
         scene->add(paint);
     }
     scene->clip(_rectClip(region, transform));
-    return scene;
+    return opacity < 255 ? _groupOpacity(scene, opacity) : scene;
 }
 
 static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath, const Matrix& transform)
@@ -1078,9 +1091,11 @@ static void _applyTextFill(SvgStyleProperty* style, Text* text, const SvgTextNod
         TVGLOG("SVG", "The fill's url not supported.");
     } else {
         const auto& color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
-        text->fill(color.r, color.g, color.b);
-        if (style->fontWeight >= SvgFontWeight::Weight600) text->outline(textNode.fontSize * 0.03f, color.r, color.g, color.b);
-        text->opacity(style->fill.opacity);
+        if (style->fontWeight >= SvgFontWeight::Weight600) {
+            text->fill(color.r, color.g, color.b);
+            text->outline(textNode.fontSize * 0.03f, color.r, color.g, color.b);
+            text->opacity(style->fill.opacity);
+        } else to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, style->fill.opacity);
     }
 }
 
