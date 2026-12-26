@@ -51,6 +51,16 @@ struct Box
         if (w < 0.0f) w = 0.0f;
         if (h < 0.0f) h = 0.0f;
     }
+
+    void add(const Box& box)
+    {
+        auto x1 = std::max(x + w, box.x + box.w);
+        auto y1 = std::max(y + h, box.y + box.h);
+        x = std::min(x, box.x);
+        y = std::min(y, box.y);
+        w = x1 - x;
+        h = y1 - y;
+    }
 };
 
 struct SvgNode;
@@ -184,7 +194,9 @@ enum struct SvgStyleFlags : uint64_t
     TransformOrigin = 0x40000000,
     Visibility = 0x80000000,
     ClipRule = 0x100000000ULL,
-    Isolation = 0x200000000ULL
+    Isolation = 0x200000000ULL,
+    FloodColor = 0x400000000ULL,
+    FloodOpacity = 0x800000000ULL
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -412,23 +424,49 @@ struct SvgTextNode
     float fontSize;
 };
 
+enum struct SvgFilterEffect : uint8_t
+{
+    Blur = 0,
+    Offset,
+    Flood,
+    Blend,
+    Merge
+};
+
+// Positive inputs are the ordinals of the preceding primitives.
+enum SvgFilterInput : int32_t
+{
+    SourceGraphic = 0,
+    SourceAlpha = -1,
+    Unsupported = -2
+};
+
 struct SvgGaussianBlurNode
 {
     float stdDevX, stdDevY;
+    float dx, dy;
+    int32_t input, input2;
     Box box;
+    tvg::RGBA color;
+    SvgFilterEffect type;
+    uint8_t opacity;
     bool isPercentage[4];
-    bool hasBox;
+    bool hasBox[4];
     bool edgeModeWrap;
 };
 
 struct SvgFilterNode
 {
+    struct Result
+    {
+        char* name;
+        int32_t output;
+    };
+    Array<Result> results;
     Box box;
-    uint32_t background;
     bool isPercentage[4];
     bool filterUserSpace;
     bool primitiveUserSpace;
-    bool unsupported;
 };
 
 struct SvgPatternNode
@@ -591,11 +629,14 @@ struct SvgStyleProperty
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
     tvg::RGBA stopColor;
     uint8_t stopOpacity;
+    tvg::RGBA floodColor;
+    uint8_t floodOpacity;
     bool curColorSet;
     bool paintOrder; //true if default (fill, stroke), false otherwise
     bool hidden;
     FillRule clipRule;
     bool display;
+    bool floodCurrent;
     bool stopCurrent;
     bool letterSpacingRelative;
     bool wordSpacingRelative;

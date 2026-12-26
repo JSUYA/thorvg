@@ -488,58 +488,173 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     return scene;
 }
 
+struct SvgFilterSource
+{
+    const SvgNode* filter;
+    Paint* paint;
+    Matrix transform;
+    Box bbox, view, region;
+    uint32_t count;
+};
+
+static uint32_t _paintCount(const Paint* paint)
+{
+    uint32_t count = 1;
+    const Paint* mask;
+    if (paint->mask(&mask) != MaskMethod::None) count += _paintCount(mask);
+    if (auto it = PAINT(paint)->iterator()) {
+        while (auto child = it->next())
+            count += _paintCount(child);
+        delete (it);
+    }
+    return count;
+}
+
+static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgGaussianBlurNode& gauss)
+{
+    auto userSpace = source.filter->node.filter.primitiveUserSpace;
+    auto w = userSpace ? 1.0f : source.bbox.w;
+    auto h = userSpace ? 1.0f : source.bbox.h;
+    auto& m = source.transform;
+    auto sigmaX = 1.25f * hypotf(m.e11 * gauss.stdDevX * w, m.e12 * gauss.stdDevY * h);
+    auto sigmaY = 1.25f * hypotf(m.e21 * gauss.stdDevX * w, m.e22 * gauss.stdDevY * h);
+    if (tvg::equal(sigmaX, sigmaY)) {
+        if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
+    } else {
+        if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 1, gauss.edgeModeWrap, 55);
+        if (!tvg::zero(sigmaY)) scene->add(SceneEffect::GaussianBlur, double(sigmaY), 2, gauss.edgeModeWrap, 55);
+    }
+}
+
+static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region, int depth);
+
+static Scene* _filterInput(SvgFilterSource& source, int32_t index, Box& region, int depth, bool isolate = false)
+{
+    auto scene = _filterResult(source, index, region, depth + 1);
+    auto& full = source.region;
+    if (!scene || (!isolate && region.x == full.x && region.y == full.y && region.w == full.w && region.h == full.h)) return scene;
+    scene->clip(_rectClip(region, source.transform));
+    auto result = Scene::gen();
+    result->add(scene);
+    return result;
+}
+
+static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region, int depth)
+{
+    constexpr uint32_t COUNT_MAX = 100000;
+
+    region = source.region;
+    if (depth > 512 || ++source.count > COUNT_MAX) {
+        TVGERR("SVG", "Too many filter inputs - stopped at depth %d! Svg file may be incorrectly formatted.", depth);
+        return nullptr;
+    }
+
+    if (index <= SvgFilterInput::SourceGraphic) {
+        auto paint = source.paint;
+        if (paint->parent()) {
+            source.count += _paintCount(paint);
+            if (source.count > COUNT_MAX) return nullptr;
+            paint = paint->duplicate();
+        }
+        auto scene = Scene::gen();
+        scene->add(paint);
+        if (index == SvgFilterInput::SourceAlpha) scene->add(SceneEffect::Fill, 0, 0, 0, 255);
+        return scene;
+    }
+
+    auto node = source.filter->child[index - 1];
+    auto& effect = node->node.gaussianBlur;
+    auto userSpace = source.filter->node.filter.primitiveUserSpace;
+    Scene* scene = nullptr;
+
+    switch (effect.type) {
+        case SvgFilterEffect::Blur: {
+            scene = _filterInput(source, effect.input, region, depth);
+            if (scene) _applyEffect(source, scene, effect);
+            break;
+        }
+        case SvgFilterEffect::Offset: {
+            auto& m = source.transform;
+            scene = _filterInput(source, effect.input, region, depth, true);
+            if (!scene) break;
+            auto dx = effect.dx * (userSpace ? 1.0f : source.bbox.w);
+            auto dy = effect.dy * (userSpace ? 1.0f : source.bbox.h);
+            scene->translate(dx * m.e11 + dy * m.e12, dx * m.e21 + dy * m.e22);
+            break;
+        }
+        case SvgFilterEffect::Blend: {
+            Box box;
+            scene = _filterInput(source, effect.input, region, depth);
+            auto back = _filterInput(source, effect.input2, box, depth);
+            region.add(box);
+            if (scene && back) {
+                auto top = scene;
+                scene = Scene::gen();
+                scene->add(back);
+                scene->add(top);
+            } else if (back) scene = back;
+            break;
+        }
+        case SvgFilterEffect::Merge: {
+            // Go from the top to the bottom, so that the topmost reference takes the source graphic itself and the others its duplicates.
+            Paint* next = nullptr;
+            for (auto i = node->child.count; i > 0; --i) {
+                if (node->child[i - 1]->type != SvgNodeType::GaussianBlur) continue;
+                Box box;
+                auto child = _filterInput(source, node->child[i - 1]->node.gaussianBlur.input, box, depth);
+                if (i == node->child.count) region = box;
+                else region.add(box);
+                if (!child) continue;
+                if (!scene) scene = Scene::gen();
+                scene->add(child, next);
+                next = child;
+            }
+            break;
+        }
+        default: break;
+    }
+
+    if (effect.hasBox[0] || effect.hasBox[1] || effect.hasBox[2] || effect.hasBox[3]) {
+        auto box = userSpace ? _userSpaceBox(effect.box, effect.isPercentage, source.view) : _objectBoundingBox(effect.box, source.bbox);
+        if (!effect.hasBox[0]) box.x = region.x;
+        if (!effect.hasBox[1]) box.y = region.y;
+        if (!effect.hasBox[2]) box.w = region.w;
+        if (!effect.hasBox[3]) box.h = region.h;
+        region = source.region;
+        region.intersect(box);
+    }
+
+    if (effect.type == SvgFilterEffect::Flood) {
+        auto opacity = MULTIPLY(effect.color.a, effect.opacity);
+        if (opacity == 0 || !_validBox(region)) return nullptr;
+        auto flood = _rectClip(region, source.transform);
+        flood->fill(effect.color.r, effect.color.g, effect.color.b, opacity);
+        scene = Scene::gen();
+        scene->add(flood);
+    }
+    return scene;
+}
+
 static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     auto filterNode = node->style->filter.node;
-    if (!filterNode || filterNode->child.empty() || filterNode->node.filter.unsupported) return paint;
+    if (!filterNode || filterNode->node.filter.results.empty() || filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported) return paint;
+
+    SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
 
     auto& filter = filterNode->node.filter;
-    auto scene = Scene::gen();
-    auto bbox = _localBounds(paint, node, vBox, transform);
-    auto clipBox = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, bbox);
-    auto primitiveUserSpace = filter.primitiveUserSpace;
-
-    auto child = filterNode->child.data;
-    for (uint32_t i = 0; i < filterNode->child.count; ++i, ++child) {
-        if ((*child)->type == SvgNodeType::GaussianBlur) {
-            auto& gauss = (*child)->node.gaussianBlur;
-
-            if (gauss.stdDevX <= 0.0f && gauss.stdDevY <= 0.0f) continue;
-
-            auto stdDevX = gauss.stdDevX;
-            auto stdDevY = gauss.stdDevY;
-            if (gauss.hasBox) {
-                auto gaussBox = gauss.box;
-                auto isPercent = gauss.isPercentage;
-                if (primitiveUserSpace) {
-                    _resolvePercentage(&gaussBox, isPercent, 4, vBox);
-                } else {
-                    stdDevX *= bbox.w;
-                    stdDevY *= bbox.h;
-                    if (isPercent[0]) gaussBox.x = bbox.x + gauss.box.x * bbox.w;
-                    if (isPercent[1]) gaussBox.y = bbox.y + gauss.box.y * bbox.h;
-                    if (isPercent[2]) gaussBox.w *= bbox.w;
-                    if (isPercent[3]) gaussBox.h *= bbox.h;
-                }
-                clipBox.intersect(gaussBox);
-            } else if (!primitiveUserSpace) {
-                stdDevX *= bbox.w;
-                stdDevY *= bbox.h;
-            }
-            auto sigmaX = 1.25f * hypotf(transform.e11 * stdDevX, transform.e12 * stdDevY);
-            auto sigmaY = 1.25f * hypotf(transform.e21 * stdDevX, transform.e22 * stdDevY);
-            if (tvg::equal(sigmaX, sigmaY)) {
-                scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
-            } else {
-                if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 1, gauss.edgeModeWrap, 55);
-                if (!tvg::zero(sigmaY)) scene->add(SceneEffect::GaussianBlur, double(sigmaY), 2, gauss.edgeModeWrap, 55);
-            }
-        }
+    source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
+    auto region = source.region;
+    auto scene = _filterResult(source, filter.results.last().output, region, 0);
+    if (!scene) {
+        paint->visible(false);
+        return paint;
     }
-
-    scene->add(paint);
-
-    scene->clip(_rectClip(clipBox, transform));
+    if (!paint->parent()) {
+        paint->visible(false);
+        scene->add(paint);
+    }
+    scene->clip(_rectClip(region, transform));
     return scene;
 }
 

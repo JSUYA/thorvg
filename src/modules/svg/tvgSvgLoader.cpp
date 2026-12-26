@@ -658,6 +658,24 @@ static void _handleMaskAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, con
     }
 }
 
+static void _handleFloodColorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    auto& color = node->style->floodColor;
+    node->style->floodCurrent = !strcasecmp(value, "currentColor");
+    color = {0, 0, 0, 255};
+    if (!strcasecmp(value, "inherit")) {
+        if (node->parent && (node->parent->style->flags & SvgStyleFlags::FloodColor)) {
+            color = node->parent->style->floodColor;
+            node->style->floodCurrent = node->parent->style->floodCurrent;
+        }
+    } else if (!node->style->floodCurrent) svgParseColor(value, color.r, color.g, color.b, &color.a);
+}
+
+static void _handleFloodOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->floodOpacity = _toOpacity(value);
+}
+
 static void _handleStopColorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto& color = node->style->stopColor;
@@ -847,6 +865,8 @@ static constexpr struct
     STYLE_DEF(clip-rule, ClipRule, SvgStyleFlags::ClipRule),
     STYLE_DEF(display, Display, SvgStyleFlags::Display),
     STYLE_DEF(paint-order, PaintOrder, SvgStyleFlags::PaintOrder),
+    STYLE_DEF(flood-color, FloodColor, SvgStyleFlags::FloodColor),
+    STYLE_DEF(flood-opacity, FloodOpacity, SvgStyleFlags::FloodOpacity),
     STYLE_DEF(stop-color, StopColor, SvgStyleFlags::StopColor),
     STYLE_DEF(stop-opacity, StopOpacity, SvgStyleFlags::StopOpacity),
     STYLE_DEF(filter, Filter, SvgStyleFlags::Filter),
@@ -939,13 +959,13 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 importance = true;
             }
             auto valid = true;
-            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display) {
+            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display && styleTags[i].flag != SvgStyleFlags::FloodColor) {
                 valid = false;  // keep the inherited value
             } else if (styleTags[i].flag == SvgStyleFlags::BlendMode || styleTags[i].flag == SvgStyleFlags::Isolation) {
                 valid = style;
-            } else if (styleTags[i].flag == SvgStyleFlags::StopColor) {
+            } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
-                valid = !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
+                valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || svgParseColor(value, c, c, c, nullptr);
             } else if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
@@ -1036,12 +1056,13 @@ static void _recalcBox(const SvgParserContext* ctx, Box* box, bool (&isPercentag
     }
 }
 
-static bool _parseBox(const char* key, const char* value, Box* box, bool (&isPercentage)[4])
+static bool _parseBox(const char* key, const char* value, Box* box, bool (&isPercentage)[4], bool* present = nullptr)
 {
     auto array = (unsigned char*)box;
     int sz = strlen(key);
     for (unsigned int i = 0; i < sizeof(boxTags) / sizeof(boxTags[0]); i++) {
         if (boxTags[i].sz - 1 == sz && !strncmp(boxTags[i].tag, key, sz)) {
+            if (present) present[i] = true;
             *(float*)(array + boxTags[i].offset) = _gradientToFloat(nullptr, value, isPercentage[i]);
             return true;
         }
@@ -1112,15 +1133,13 @@ static bool _attrParseFilterNode(void* data, const char* key, const char* value)
     auto node = ctx->parser->node;
     auto filter = &node->node.filter;
 
-    _parseBox(key, value, &filter->box, filter->isPercentage);
+    if (_parseBox(key, value, &filter->box, filter->isPercentage)) return true;
 
-    if (STR_AS(key, "id")) {
-        _copyId(&node->id, value);
-    } else if (STR_AS(key, "primitiveUnits")) {
+    if (STR_AS(key, "primitiveUnits")) {
         if (STR_AS(value, "objectBoundingBox")) filter->primitiveUserSpace = false;
     } else if (STR_AS(key, "filterUnits")) {
         if (STR_AS(value, "userSpaceOnUse")) filter->filterUserSpace = true;
-    }
+    } else return _attrParseGNode(data, key, value);
     return true;
 }
 
@@ -1131,15 +1150,19 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
     SvgNode* node = ctx->parser->node;
     SvgGaussianBlurNode* gaussianBlur = &node->node.gaussianBlur;
 
-    if (_parseBox(key, value, &gaussianBlur->box, gaussianBlur->isPercentage)) gaussianBlur->hasBox = true;
+    if (_parseBox(key, value, &gaussianBlur->box, gaussianBlur->isPercentage, gaussianBlur->hasBox)) return true;
 
-    if (STR_AS(key, "id")) {
-        _copyId(&node->id, value);
+    if (STR_AS(key, "dx") || STR_AS(key, "dy")) {
+        float offset;
+        if (svgParseNumber(&value, nullptr, &offset) && !*value && std::isfinite(offset)) {
+            if (key[1] == 'x') gaussianBlur->dx = offset;
+            else gaussianBlur->dy = offset;
+        }
     } else if (STR_AS(key, "stdDeviation")) {
         svgParseGaussianBlurStdDeviation(&value, &gaussianBlur->stdDevX, &gaussianBlur->stdDevY);
     } else if (STR_AS(key, "edgeMode")) {
         if (STR_AS(value, "wrap")) gaussianBlur->edgeModeWrap = true;
-    } else return _parseStyleAttr(ctx, key, value, false);
+    } else return _attrParseGNode(data, key, value);
     return true;
 }
 
@@ -1269,17 +1292,90 @@ static SvgNode* _createSymbolNode(SvgParserContext* ctx, SvgNode* parent, const 
     return ctx->parser->node;
 }
 
-static SvgNode* _createGaussianBlurNode(SvgParserContext* ctx, SvgNode* parent, const char* buf, unsigned bufLength, parseAttributes func)
+static void _filterInput(const SvgFilterNode& filter, uint32_t count, const char* value, SvgFilterNode::Result& input, bool single = false)
 {
-    ctx->parser->node = _createNode(parent, SvgNodeType::GaussianBlur);
-    if (!ctx->parser->node) return nullptr;
+    if (STR_AS(value, "SourceGraphic")) input = {};
+    else if (STR_AS(value, "SourceAlpha")) input = {nullptr, SvgFilterInput::SourceAlpha};
+    else if (STR_AS(value, "BackgroundAlpha") || STR_AS(value, "BackgroundImage") || STR_AS(value, "FillPaint") || STR_AS(value, "StrokePaint")) {
+        // The first effect with a single input falls back to its default one, the source graphic.
+        if (!single || input.output != SvgFilterInput::SourceGraphic) input = {nullptr, SvgFilterInput::Unsupported};
+    } else {
+        for (auto i = count; i > 0; --i) {
+            if (!filter.results[i - 1].name || !STR_AS(value, filter.results[i - 1].name)) continue;
+            input = filter.results[i - 1];
+            break;
+        }
+    }
+}
 
-    ctx->parser->node->style->display = false;
-    ctx->parser->node->node.gaussianBlur.box = {0.0f, 0.0f, 1.0f, 1.0f};
+static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, const char* tag, const char* buf, unsigned length)
+{
+    auto& filter = parent->node.filter;
+    auto node = ctx->parser->node = _createNode(parent, SvgNodeType::GaussianBlur);
+    node->style->display = false;
+    auto& effect = node->node.gaussianBlur;
+    effect.opacity = node->style->floodColor.a = node->style->floodOpacity = 255;
 
-    func(buf, bufLength, _attrParseGaussianBlurNode, ctx);
+    auto supported = true;
+    if (STR_AS(tag, "feOffset")) effect.type = SvgFilterEffect::Offset;
+    else if (STR_AS(tag, "feFlood")) effect.type = SvgFilterEffect::Flood;
+    else if (STR_AS(tag, "feMerge")) effect.type = SvgFilterEffect::Merge;
+    else if (STR_AS(tag, "feBlend") || STR_AS(tag, "feComposite")) effect.type = SvgFilterEffect::Blend;
+    else if (!STR_AS(tag, "feGaussianBlur")) {
+        TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tag);
+        supported = false;
+    }
 
-    return ctx->parser->node;
+    auto last = filter.results.empty() ? SvgFilterNode::Result{} : filter.results.last();
+    struct Primitive
+    {
+        SvgParserContext* ctx;
+        SvgFilterNode& filter;
+        SvgFilterNode::Result in, in2;
+        char* name;
+        bool single, over;
+    } primitive{ctx, filter, last, last, nullptr, effect.type <= SvgFilterEffect::Offset, true};
+
+    xmlParseAttributes(buf, length, [](void* data, const char* key, const char* value) {
+        auto& p = *static_cast<Primitive*>(data);
+        if (STR_AS(key, "result")) svgUtilReplace(&p.name, value);
+        else if (STR_AS(key, "in")) _filterInput(p.filter, p.filter.results.count, value, p.in, p.single);
+        else if (STR_AS(key, "in2")) _filterInput(p.filter, p.filter.results.count, value, p.in2);
+        else if (STR_AS(key, "mode")) p.over = STR_AS(value, "normal");
+        else if (STR_AS(key, "operator")) p.over = STR_AS(value, "over");
+        else _attrParseGaussianBlurNode(p.ctx, key, value);
+        return true; }, &primitive);
+
+    auto blend = effect.type == SvgFilterEffect::Blend;
+    auto standalone = effect.type == SvgFilterEffect::Flood || effect.type == SvgFilterEffect::Merge;
+    if (!standalone && primitive.in.output == SvgFilterInput::Unsupported) supported = false;
+    if (blend && (!primitive.over || primitive.in2.output == SvgFilterInput::Unsupported)) supported = false;
+    effect.input = primitive.in.output;
+    effect.input2 = primitive.in2.output;
+
+    SvgFilterNode::Result result = {primitive.name, supported ? int32_t(parent->child.count) : SvgFilterInput::Unsupported};
+    filter.results.push(result);
+
+    return node;
+}
+
+static void _createMergeNode(SvgParserContext* ctx, SvgNode* parent, const char* buf, unsigned length)
+{
+    auto& filter = parent->parent->node.filter;
+    struct Input
+    {
+        SvgFilterNode& filter;
+        SvgFilterNode::Result in;
+    } input{filter, {nullptr, parent->node.gaussianBlur.input}};
+
+    xmlParseAttributes(buf, length, [](void* data, const char* key, const char* value) {
+        auto& p = *static_cast<Input*>(data);
+        if (STR_AS(key, "in")) _filterInput(p.filter, p.filter.results.count - 1, value, p.in);
+        return true; }, &input);
+
+    auto node = ctx->parser->node = _createNode(parent, SvgNodeType::GaussianBlur);
+    node->node.gaussianBlur.input = input.in.output;
+    if (input.in.output == SvgFilterInput::Unsupported) filter.results.last().output = SvgFilterInput::Unsupported;
 }
 
 static SvgNode* _createFilterNode(SvgParserContext* ctx, SvgNode* parent, const char* buf, unsigned bufLength, parseAttributes func)
@@ -1955,8 +2051,7 @@ static constexpr struct
     {"polyline", sizeof("polyline"), _createPolylineNode},
     {"line", sizeof("line"), _createLineNode},
     {"image", sizeof("image"), _createImageNode},
-    {"text", sizeof("text"), _createTextNode},
-    {"feGaussianBlur", sizeof("feGaussianBlur"), _createGaussianBlurNode}};
+    {"text", sizeof("text"), _createTextNode}};
 
 static constexpr struct
 {
@@ -2900,6 +2995,11 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     auto sz = _svgLoaderParserXmlTagName(content, tagName, sizeof(tagName));
     if (sz < 0 || (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a"))) return;
 
+    if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::GaussianBlur) {
+        ctx->stack.pop();
+        return;
+    }
+
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
         if (STR_AS(tagName, groupTags[i].tag)) {
             if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Viewport) {
@@ -2966,33 +3066,6 @@ static void _unsizedViewport(const SvgParserContext* ctx, SvgSymbolNode& view)
     }
 }
 
-static void _checkFilterPrimitive(SvgNode* parent, const char* tag, const char* attrs, unsigned length)
-{
-    auto& filter = parent->node.filter;
-    auto background = filter.background;
-    auto flood = !filter.unsupported && STR_AS(tag, "feFlood");
-    auto blend = background && STR_AS(tag, "feBlend");
-    filter.background = 0;
-    filter.unsupported = true;
-    if (!parent->child.empty() || (!flood && !blend)) return;
-
-    // Blending SourceGraphic over a transparent flood preserves the input of a subsequent blur.
-    struct Primitive
-    {
-        uint32_t result, in2;
-        bool transparent, source;
-    } primitive{};
-    xmlParseAttributes(attrs, length, [](void* data, const char* key, const char* value) {
-        auto& p = *static_cast<Primitive*>(data);
-        if (STR_AS(key, "result")) p.result = Accessor::id(value);
-        else if (STR_AS(key, "flood-opacity")) p.transparent = _toOpacity(value) == 0;
-        else if (STR_AS(key, "in")) p.source = STR_AS(value, "SourceGraphic");
-        else if (STR_AS(key, "in2")) p.in2 = Accessor::id(value);
-        return true; }, &primitive);
-    if (flood && primitive.transparent) filter.background = primitive.result;
-    if (blend && primitive.source && primitive.in2 == background) filter.unsupported = false;
-}
-
 static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, unsigned int length, bool empty)
 {
     const char* attrs = nullptr;
@@ -3032,6 +3105,13 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         return;
     }
 
+    parent = ctx->stack.empty() ? ctx->doc : ctx->stack.last();
+    if (parent && parent->type == SvgNodeType::GaussianBlur) {
+        if (parent->node.gaussianBlur.type == SvgFilterEffect::Merge && STR_AS(tagName, "feMergeNode")) _createMergeNode(ctx, parent, attrs, attrsLength);
+        if (!empty) ctx->gradientStack.push(nullptr);
+        return;
+    }
+
     if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a")) return;
     // The header pass already parsed and pushed the outermost SVG.
     if (content == ctx->doc->tag) {
@@ -3040,7 +3120,10 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         return;
     }
 
-    if ((method = _findGroupFactory(tagName))) {
+    if (parent && parent->type == SvgNodeType::Filter && !strncmp(tagName, "fe", 2)) {
+        node = _createFilterPrimitive(ctx, parent, tagName, attrs, attrsLength);
+        if (!empty) ctx->stack.push(node);
+    } else if ((method = _findGroupFactory(tagName))) {
         //Group
         if (empty && (STR_AS(tagName, "svg") || STR_AS(tagName, "style"))) return;
         if (!ctx->doc) {
@@ -3049,8 +3132,6 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
             ctx->doc = node;
         } else {
             if (STR_AS(tagName, "svg")) method = _createSymbolNode;
-            if (ctx->stack.count > 0) parent = ctx->stack.last();
-            else parent = ctx->doc;
             if (STR_AS(tagName, "style")) {
                 if (!ctx->cssStyle) {
                     node = method(ctx, nullptr, attrs, attrsLength, xmlParseAttributes);
@@ -3083,8 +3164,6 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         node = _createTspanNode(ctx, parent, attrs, attrsLength, xmlParseAttributes);
         if (empty) ctx->parser->node = parent;
     } else if ((method = _findGraphicsFactory(tagName))) {
-        if (ctx->stack.count > 0) parent = ctx->stack.last();
-        else parent = ctx->doc;
         node = method(ctx, parent, attrs, attrsLength, xmlParseAttributes);
         if (node && !empty) {
             if (STR_AS(tagName, "text")) ctx->openedTag = OpenedTagType::Text;
@@ -3111,9 +3190,6 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         }
         if (!empty) ctx->gradientStack.push(gradient);
     } else {
-        if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Filter && !strncmp(tagName, "fe", 2)) {
-            _checkFilterPrimitive(ctx->stack.last(), tagName, attrs, attrsLength);
-        }
         if (!empty) {
             if (STR_AS(tagName, "title") || STR_AS(tagName, "desc") || STR_AS(tagName, "metadata")) ctx->gradientStack.push(nullptr);
             else if (ctx->openedTag != OpenedTagType::Text) ctx->stack.push(_createDefsNode(ctx, nullptr, nullptr, 0, nullptr));
@@ -3215,6 +3291,12 @@ static void _free(SvgNode* node)
          case SvgNodeType::Text: {
              tvg::free(node->node.text.text);
              tvg::free(node->node.text.fontFamily);
+             break;
+         }
+         case SvgNodeType::Filter: {
+             for (auto& result : node->node.filter.results)
+                 tvg::free(result.name);
+             node->node.filter.results.reset();
              break;
          }
          case SvgNodeType::Pattern: {
@@ -3348,6 +3430,11 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
 {
     _applyOrigin(node->type == SvgNodeType::Pattern ? node->node.pattern.transform : node->transform, node->style->origin);
     _styleInherit(node->style, parentStyle);
+    if (node->type == SvgNodeType::GaussianBlur) {
+        auto& effect = node->node.gaussianBlur;
+        effect.color = node->style->floodCurrent ? node->style->color : node->style->floodColor;
+        effect.opacity = node->style->floodOpacity;
+    }
     if (node->style->letterSpacingRelative) {
         node->style->letterSpacing *= _findEmBaseFontSize(node);
         node->style->letterSpacingRelative = false;
