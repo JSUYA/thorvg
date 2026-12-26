@@ -193,6 +193,7 @@ static RadialGradient* _applyRadialGradientProperty(SvgStyleGradient* g, const B
 
 static void _appendRect(Shape* shape, float x, float y, float w, float h, float rx, float ry)
 {
+    if (w <= 0 || h <= 0) return;
     auto halfW = w * 0.5f;
     auto halfH = h * 0.5f;
 
@@ -200,7 +201,7 @@ static void _appendRect(Shape* shape, float x, float y, float w, float h, float 
     if (rx > halfW) rx = halfW;
     if (ry > halfH) ry = halfH;
 
-    if (rx == 0 && ry == 0) {
+    if (rx == 0 || ry == 0) {
         to<ShapeImpl>(shape)->grow(5, 4);
         shape->moveTo(x, y);
         shape->lineTo(x + w, y);
@@ -659,7 +660,10 @@ static bool _recognizeShape(SvgNode* node, Shape* shape)
             break;
         }
         case SvgNodeType::Rect: {
-            _appendRect(shape, node->node.rect.x, node->node.rect.y, node->node.rect.w, node->node.rect.h, node->node.rect.rx, node->node.rect.ry);
+            auto rect = node->node.rect;
+            if (!rect.hasRx) rect.rx = rect.ry;
+            if (!rect.hasRy) rect.ry = rect.rx;
+            _appendRect(shape, rect.x, rect.y, rect.w, rect.h, rect.rx, rect.ry);
             break;
         }
         case SvgNodeType::Line: {
