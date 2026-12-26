@@ -608,9 +608,9 @@ static void _handleTransformOriginAttr(SvgParserContext* ctx, SvgNode* node, con
     node->style->origin = _transformOrigin(ctx->parser, value);
 }
 
-static void _handleTransformAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+static void _handleTransformAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    svgParseTransform(value, node->transform);
+    svgParseTransform(value, node->transform, &ctx->parser->global, _findEmBaseFontSize(node));
 }
 
 static void _handleClipPathAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -843,6 +843,10 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
 
+    if (!style && STR_AS(key, "transform")) {
+        if (!(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
+        return true;
+    }
     if (!style && STR_AS(key, "xml:space")) {
         node->xmlSpace = _toXmlSpace(value);
         return true;
