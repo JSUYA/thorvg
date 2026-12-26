@@ -473,13 +473,16 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
 //https://www.w3.org/TR/SVGTiny12/painting.html#SpecifyingPaint
 static void _handlePaintAttr(SvgPaint* paint, const char* value)
 {
+    paint->context = SvgContextPaint::None;
+    if (!strcasecmp(value, "context-fill")) paint->context = SvgContextPaint::Fill;
+    else if (!strcasecmp(value, "context-stroke")) paint->context = SvgContextPaint::Stroke;
     if (!strcasecmp(value, "none")) {
         //No paint property
         paint->none = true;
         return;
     }
-    if (!strcasecmp(value, "currentColor")) {
-        paint->curColor = true;
+    if (paint->context != SvgContextPaint::None || !strcasecmp(value, "currentColor")) {
+        paint->curColor = (paint->context == SvgContextPaint::None);
         paint->none = false;
         tvg::free(paint->url);
         paint->url = nullptr;
@@ -959,7 +962,7 @@ static bool _isPaint(const char* value)
         auto end = strchr(value, ')');
         value = end ? svgUtilSkipWhiteSpace(end + 1, nullptr) : "";
         if (!*value) return true;
-    }
+    } else if (!strcasecmp(value, "context-fill") || !strcasecmp(value, "context-stroke")) return true;
 
     uint8_t c;
     return !strcasecmp(value, "none") || !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
@@ -2938,6 +2941,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->fill.paint.color = parent->fill.paint.color;
         child->fill.paint.none = parent->fill.paint.none;
         child->fill.paint.curColor = parent->fill.paint.curColor;
+        child->fill.paint.context = parent->fill.paint.context;
         if (parent->fill.paint.url) _copyId(&child->fill.paint.url, parent->fill.paint.url);
     }
     if (!(child->fill.flags & SvgFillFlags::Opacity)) child->fill.opacity = parent->fill.opacity;
@@ -2948,6 +2952,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->stroke.paint.color = parent->stroke.paint.color;
         child->stroke.paint.none = parent->stroke.paint.none;
         child->stroke.paint.curColor = parent->stroke.paint.curColor;
+        child->stroke.paint.context = parent->stroke.paint.context;
         if (parent->stroke.paint.url) _copyId(&child->stroke.paint.url, parent->stroke.paint.url);
     }
     if (!(child->stroke.flags & SvgStrokeFlags::Opacity)) child->stroke.opacity = parent->stroke.opacity;
@@ -3685,7 +3690,8 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
         for (auto& p : node->child) {
             _updateGradient(ctx, p, gradients);
         }
-    } else {
+    }
+    if (node->child.empty() || node->type == SvgNodeType::Use) {
         if (node->style->fill.paint.url) {
             auto newGrad = duplicate(ctx, gradients, node->style->fill.paint.url);
             if (newGrad) {

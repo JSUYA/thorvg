@@ -538,6 +538,13 @@ struct SvgComposite
     bool applying;              //flag for checking circular dependency.
 };
 
+enum class SvgContextPaint : uint8_t
+{
+    None,
+    Fill,
+    Stroke
+};
+
 struct SvgPaint
 {
     SvgStyleGradient* gradient;
@@ -546,6 +553,7 @@ struct SvgPaint
     tvg::RGBA color;
     bool none;
     bool curColor;
+    SvgContextPaint context;
 };
 
 struct SvgDash
@@ -791,6 +799,7 @@ struct SvgParserContext
     Array<SvgNodeIdPair> markers;
     uint32_t markerCount = 0;
     uint32_t markerDepth = 0;
+    struct SvgPaintContext* context = nullptr;
     Array<SvgFilterFunction> filterFunctions;
     Array<char*> images;        //embedded images
     Array<FontFace> fonts;

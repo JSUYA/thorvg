@@ -79,6 +79,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
         to->fill.paint.color = from->fill.paint.color;
         to->fill.paint.none = from->fill.paint.none;
         to->fill.paint.curColor = from->fill.paint.curColor;
+        to->fill.paint.context = from->fill.paint.context;
         _replaceOrClearUrl(&to->fill.paint.url, from->fill.paint.url);
         to->fill.flags |= SvgFillFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Fill);
@@ -101,6 +102,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
         to->stroke.paint.color = from->stroke.paint.color;
         to->stroke.paint.none = from->stroke.paint.none;
         to->stroke.paint.curColor = from->stroke.paint.curColor;
+        to->stroke.paint.context = from->stroke.paint.context;
         _replaceOrClearUrl(&to->stroke.paint.url, from->stroke.paint.url);
         to->stroke.flags |= SvgStrokeFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Stroke);

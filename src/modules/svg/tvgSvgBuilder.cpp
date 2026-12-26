@@ -488,6 +488,12 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     return scene;
 }
 
+struct SvgPaintContext
+{
+    SvgPaintContext* previous;
+    const SvgStyleProperty* style;
+};
+
 struct SvgFilterSource
 {
     const SvgNode* filter;
@@ -806,7 +812,10 @@ static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, 
         marker.applying = true;
         ++ctx.markerDepth;
         ++ctx.markerCount;
+        SvgPaintContext context{ctx.context, node->style};
+        ctx.context = &context;
         Paint* item = _sceneBuildHelper(ctx, target, box, svgPath, false, 0);
+        ctx.context = context.previous;
         --ctx.markerDepth;
         marker.applying = false;
         item = _transformClip(item, m * fit);
@@ -1207,7 +1216,10 @@ static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
 
 static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth)
 {
+    SvgPaintContext context{ctx.context, node->style};
+    ctx.context = &context;
     auto scene = _sceneBuildHelper(ctx, node, vBox, svgPath, false, depth + 1);
+    ctx.context = context.previous;
 
     if (node->node.use.symbol) {
         if (node->node.use.symbol->style->overflowHidden) {
@@ -1231,6 +1243,14 @@ static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const 
     }
 
     return scene;
+}
+
+static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
+{
+    if (paint.context == SvgContextPaint::None) return paint;
+    if (context) return paint.context == SvgContextPaint::Fill ? context->style->fill.paint : context->style->stroke.paint;
+    paint.none = true;
+    return paint;
 }
 
 static void _applyTextFill(SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox, const Box& viewport)
@@ -1554,6 +1574,10 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
         if (!child->style->display) continue;
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Marker || child->type == SvgNodeType::Pattern) continue;
+        auto fill = child->style->fill.paint;
+        auto stroke = child->style->stroke.paint;
+        child->style->fill.paint = _contextPaint(ctx.context, fill);
+        child->style->stroke.paint = _contextPaint(ctx.context, stroke);
         if (_isGroupType(child->type)) {
             if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, viewBox, svgPath, depth + 1);
             else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, viewBox, svgPath, false, depth + 1);
@@ -1562,6 +1586,8 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             else if (child->type == SvgNodeType::Text) paint = _textBuildHelper(ctx, child, viewBox, svgPath);
             else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, viewBox, svgPath);
         }
+        child->style->fill.paint = fill;
+        child->style->stroke.paint = stroke;
         if (paint) {
             // The scene omits the composition for the opacity if its only child is a shape or a picture.
             if (node->style->opacity < 255 && child->style->blendMode != BlendMethod::Normal) isolate = true;
@@ -1664,7 +1690,10 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     auto accessible = ctx.accessible;
     ctx.accessible = false;
     ctx.patternTiles = tiles;
+    auto context = ctx.context;
+    ctx.context = nullptr;
     Paint* base = _sceneBuildHelper(ctx, pat.content, vBox, svgPath, true, 0);
+    ctx.context = context;
     ctx.patternTiles = enclosing;
     ctx.accessible = accessible;
     auto tilesScene = Scene::gen();
