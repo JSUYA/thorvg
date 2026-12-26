@@ -473,7 +473,7 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
 static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath)
 {
     auto filterNode = node->style->filter.node;
-    if (!filterNode || filterNode->child.count == 0) return paint;
+    if (!filterNode || filterNode->child.empty() || filterNode->node.filter.unsupported) return paint;
 
     auto& filter = filterNode->node.filter;
     auto scene = Scene::gen();
