@@ -35,15 +35,6 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
-/*
- * According to: https://www.w3.org/TR/SVG2/coords.html#Units
- * and: https://www.w3.org/TR/css-values-4/#absolute-lengths
- */
-#define PX_PER_IN 96        //1 in = 96 px
-#define PX_PER_PC 16        //1 pc = 1/6 in  -> PX_PER_IN/6
-#define PX_PER_PT 1.333333f //1 pt = 1/72 in -> PX_PER_IN/72
-#define PX_PER_MM 3.779528f //1 in = 25.4 mm -> PX_PER_IN/25.4
-#define PX_PER_CM 37.79528f //1 in = 2.54 cm -> PX_PER_IN/2.54
 // TODO: support the def font and size as used in a system?
 #define DEFAULT_FONT_SIZE 10.0f
 
@@ -125,18 +116,6 @@ static float _findEmBaseFontSize(const SvgNode* from)
     return DEFAULT_FONT_SIZE;
 }
 
-static float _unitScale(const char* str, float emBase)
-{
-    if (strstr(str, "em")) return emBase;
-    if (strstr(str, "ex")) return emBase * 0.5f;
-    if (strstr(str, "cm")) return PX_PER_CM;
-    if (strstr(str, "mm")) return PX_PER_MM;
-    if (strstr(str, "pt")) return PX_PER_PT;
-    if (strstr(str, "pc")) return PX_PER_PC;
-    if (strstr(str, "in")) return PX_PER_IN;
-    return 1.0f;
-}
-
 static bool _isPercentage(const char* end)
 {
     end = svgUtilSkipWhiteSpace(end, nullptr);
@@ -157,7 +136,24 @@ static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthT
         if (max < parser->global.h) max = parser->global.h;
         return (parsedValue / 100.0f) * max;
     }
-    return parsedValue * _unitScale(str, _findEmBaseFontSize(parser ? parser->node : nullptr));
+    if (!std::isfinite(parsedValue)) return 0.0f;
+    // toFloat() consumes em and the first letter of ex
+    while (end > str && isalpha((unsigned char)end[-1]))
+        --end;
+    auto unit = svgUtilSkipWhiteSpace(end, nullptr);
+    auto len = 0;
+    while (isalpha((unsigned char)unit[len]))
+        ++len;
+    if (len == 0) return parsedValue;
+    if (len == 2 && !strncasecmp(unit, "vw", 2)) return parsedValue * parser->global.w * 0.01f;
+    if (len == 2 && !strncasecmp(unit, "vh", 2)) return parsedValue * parser->global.h * 0.01f;
+    if (len == 3 && !strncasecmp(unit, "rem", 3)) {
+        auto root = parser->node;
+        while (root && root->parent)
+            root = root->parent;
+        return parsedValue * _findEmBaseFontSize(root);
+    }
+    return parsedValue * svgUnitScale(unit, _findEmBaseFontSize(parser->node), 0.0f, unit + len);
 }
 
 static float _toFontSize(const SvgParser* parser, const char* str)
@@ -168,7 +164,7 @@ static float _toFontSize(const SvgParser* parser, const char* str)
 
     auto base = _findEmBaseFontSize(parser && parser->node ? parser->node->parent : nullptr);
     if (_isPercentage(end)) return (parsedValue / 100.0f) * base;
-    return parsedValue * _unitScale(str, base);
+    return parsedValue * svgUnitScale(str, base);
 }
 
 static float _gradientToFloat(const SvgParser* parser, const char* str, bool& isPercentage)
@@ -181,7 +177,7 @@ static float _gradientToFloat(const SvgParser* parser, const char* str, bool& is
         return parsedValue / 100.0f;
     }
     isPercentage = false;
-    return parsedValue * _unitScale(str, _findEmBaseFontSize(parser ? parser->node : nullptr));
+    return parsedValue * svgUnitScale(str, _findEmBaseFontSize(parser ? parser->node : nullptr));
 }
 
 
@@ -411,14 +407,14 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
 
     if (STR_AS(key, "width")) {
         doc->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
-        if (strchr(value, '%') && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
+        if (strpbrk(value, "%vV") && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::WidthInPercent);
         } else {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::Width);
         }
     } else if (STR_AS(key, "height")) {
         doc->h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
-        if (strchr(value, '%') && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
+        if (strpbrk(value, "%vV") && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::HeightInPercent);
         } else {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::Height);
@@ -521,7 +517,7 @@ static void _handleStrokeOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* 
 
 static void _handleStrokeDashArrayAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    if (svgParseDashArray(ctx, value, &node->style->stroke.dash)) {
+    if (svgParseDashArray(ctx, value, &node->style->stroke.dash, _findEmBaseFontSize(node))) {
         node->style->stroke.flags = (node->style->stroke.flags | SvgStrokeFlags::Dash);
     }
 }
@@ -529,7 +525,7 @@ static void _handleStrokeDashArrayAttr(SvgParserContext* ctx, SvgNode* node, con
 static void _handleStrokeDashOffsetAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->stroke.flags = (node->style->stroke.flags | SvgStrokeFlags::DashOffset);
-    node->style->stroke.dash.offset = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
+    node->style->stroke.dash.offset = _toFloat(ctx->parser, value, SvgParserLengthType::Diagonal);
 }
 
 static void _handleStrokeWidthAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -556,9 +552,9 @@ static void _handleStrokeMiterlimitAttr(SvgParserContext* ctx, SvgNode* node, co
     const float miterlimit = toFloat(value, &end);
 
     // https://www.w3.org/TR/SVG2/painting.html#LineJoin
-    // - A negative value for stroke-miterlimit must be treated as an illegal value.
-    if (miterlimit < 0.0f) {
-        TVGERR("SVG", "A stroke-miterlimit change (%f <- %f) with a negative value is omitted.", node->style->stroke.miterlimit, miterlimit);
+    // - A value less than 1 for stroke-miterlimit must be treated as an illegal value.
+    if (miterlimit < 1.0f || !std::isfinite(miterlimit) || *svgUtilSkipWhiteSpace(end, nullptr)) {
+        TVGERR("SVG", "A stroke-miterlimit change (%f <- %s) with an illegal value is omitted.", node->style->stroke.miterlimit, value);
         return;
     }
 
@@ -735,7 +731,7 @@ static void _handleLetterSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* 
     auto parsed = toFloat(value, &end);
     auto percentage = _isPercentage(end);
     node->style->letterSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->letterSpacing = parsed * (percentage ? 0.01f : _unitScale(value, 1.0f));
+    node->style->letterSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
 }
 
 static void _handleWordSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -750,7 +746,7 @@ static void _handleWordSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* no
     auto parsed = toFloat(value, &end);
     auto percentage = _isPercentage(end);
     node->style->wordSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->wordSpacing = parsed * (percentage ? 0.01f : _unitScale(value, 1.0f));
+    node->style->wordSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
 }
 
 typedef void (*styleMethod)(SvgParserContext* ctx, SvgNode* node, const char* value);
