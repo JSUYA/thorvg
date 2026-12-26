@@ -899,8 +899,8 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             auto color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
             vg->fill(color.r, color.g, color.b, MULTIPLY(style->fill.opacity, color.a));
         }
-    } else if (style->fill.paint.pattern) {
-        fillPattern = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath, false);
+    } else if ((fillPattern = _applyPatternProperty(ctx, vg, node, style->fill.paint.pattern, vBox, svgPath, false))) {
+        // Drawn along with the shape
     } else if (style->fill.paint.curColor) {
         //Apply the current style color
         vg->fill(style->color.r, style->color.g, style->color.b, MULTIPLY(style->fill.opacity, style->color.a));
@@ -1613,7 +1613,8 @@ static bool _patternTileGrid(const Box& cell, const Box& bbox, const Matrix* tra
 {
     auto box = bbox;
     Matrix inv;
-    if (transform && tvg::inverse(transform, &inv)) box = _transformBounds(bbox, inv);
+    if (transform && !tvg::inverse(transform, &inv)) return false;
+    if (transform) box = _transformBounds(bbox, inv);
 
     startX = cell.x + floorf((box.x - cell.x) / cell.w) * cell.w;
     startY = cell.y + floorf((box.y - cell.y) / cell.h) * cell.h;
