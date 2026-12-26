@@ -22,6 +22,7 @@
 
 #include "tvgMath.h" /* to include math.h before cstring */
 #include "tvgShape.h"
+#include "tvgText.h"
 #include "tvgCompressor.h"
 #include "tvgFill.h"
 #include "tvgStr.h"
@@ -37,6 +38,7 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox);
 static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform);
 static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform, Paint** result);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
@@ -318,6 +320,29 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
     return true;
 }
 
+// Paint::bounds() covers the stroke as well, which the object bounding box must ignore.
+static void _geometryBounds(Paint* paint, const Matrix& parent, BBox& box)
+{
+    auto m = parent * paint->transform();
+    if (paint->type() == Type::Scene) {
+        for (auto child : static_cast<Scene*>(paint)->paints())
+            _geometryBounds(child, m, box);
+    } else if (paint->type() == Type::Shape) {
+        BBox path;
+        if (!to<ShapeImpl>(paint)->rs.path.bounds(&m, path)) return;
+        box.min = tvg::min(box.min, path.min);
+        box.max = tvg::max(box.max, path.max);
+    } else {
+        if (paint->type() == Type::Text && !to<TextImpl>(paint)->load()) return;
+        Point pts[4];
+        if (!PAINT(paint)->bounds(pts, &parent, false)) return;
+        for (auto& pt : pts) {
+            box.min = tvg::min(box.min, pt);
+            box.max = tvg::max(box.max, pt);
+        }
+    }
+}
+
 static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     if (node->type == SvgNodeType::Image) {
@@ -325,13 +350,18 @@ static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox, co
         _resolvePercentage(&image, image.isPercentage, 4, vBox);
         if (image.hasWidth && image.hasHeight) return {image.x, image.y, image.w, image.h};
     }
-    auto previous = content->transform();
-    Matrix inv;
-    if (previous == transform) content->transform(tvg::identity());
-    else if (inverse(&transform, &inv)) content->transform(inv * previous);
-    auto bounds = _bounds(content);
-    content->transform(previous);
-    return bounds;
+    BBox box;
+    box.init();
+    auto shape = Shape::gen();
+    if (_recognizeShape(node, shape, vBox)) _geometryBounds(shape, tvg::identity(), box);
+    else {
+        Matrix inv;
+        if (!inverse(&transform, &inv)) inv = tvg::identity();
+        _geometryBounds(content, inv, box);
+    }
+    Paint::rel(shape);
+    if (box.min.x > box.max.x) return {};
+    return {box.min.x, box.min.y, box.w(), box.h()};
 }
 
 static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type, const Box& vBox, const Matrix& transform)
@@ -627,7 +657,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     return _applyEffects(ctx, vg, node, vBox, svgPath, _nodeTransform(node, vBox));
 }
 
-static bool _recognizeShape(SvgNode* node, Shape* shape, const Box& vBox)
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox)
 {
     switch (node->type) {
         case SvgNodeType::Path: {
