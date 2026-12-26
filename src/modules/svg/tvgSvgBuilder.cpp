@@ -645,14 +645,14 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
 static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     auto filterNode = node->style->filter.node;
-    if (!filterNode || filterNode->node.filter.results.empty() || filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported) return paint;
+    if (!filterNode || (!filterNode->node.filter.results.empty() && filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported)) return paint;
 
     SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
 
     auto& filter = filterNode->node.filter;
     source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
     auto region = source.region;
-    auto scene = _filterResult(source, filter.results.last().output, region, 0);
+    auto scene = filter.results.empty() ? nullptr : _filterResult(source, filter.results.last().output, region, 0);
     if (!scene) {
         paint->visible(false);
         return paint;
