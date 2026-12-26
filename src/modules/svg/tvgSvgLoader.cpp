@@ -692,6 +692,11 @@ static void _handleVisibilityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* nod
     node->style->hidden = STR_AS(value, "hidden") || STR_AS(value, "collapse");
 }
 
+static void _handleClipRuleAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->clipRule = _toFillRule(value);
+}
+
 static void _handleDisplayAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     //TODO : The display attribute can have various values as well as "none".
@@ -834,6 +839,7 @@ static constexpr struct
     STYLE_DEF(mask, Mask, SvgStyleFlags::Mask),
     STYLE_DEF(mask-type, MaskType, SvgStyleFlags::MaskType),
     STYLE_DEF(visibility, Visibility, SvgStyleFlags::Visibility),
+    STYLE_DEF(clip-rule, ClipRule, SvgStyleFlags::ClipRule),
     STYLE_DEF(display, Display, SvgStyleFlags::Display),
     STYLE_DEF(paint-order, PaintOrder, SvgStyleFlags::PaintOrder),
     STYLE_DEF(stop-color, StopColor, SvgStyleFlags::StopColor),
@@ -2623,6 +2629,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->curColorSet = parent->curColorSet;
     }
     if (!(child->flags & SvgStyleFlags::Visibility)) child->hidden = parent->hidden;
+    if (!(child->flags & SvgStyleFlags::ClipRule)) child->clipRule = parent->clipRule;
     if (!(child->flags & SvgStyleFlags::PaintOrder)) child->paintOrder = parent->paintOrder;
 
     //Fill
@@ -3029,7 +3036,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
 
     if ((method = _findGroupFactory(tagName))) {
         //Group
-        if (empty) return;
+        if (empty && (STR_AS(tagName, "svg") || STR_AS(tagName, "style"))) return;
         if (!ctx->doc) {
             if (!STR_AS(tagName, "svg")) return; //Not a valid svg document
             node = method(ctx, nullptr, attrs, attrsLength, xmlParseAttributes);
@@ -3064,9 +3071,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         }
 
         if (!node) return;
-        if (node->type != SvgNodeType::Defs || !empty) {
-            ctx->stack.push(node);
-        }
+        if (!empty) ctx->stack.push(node);
     } else if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "tspan")) {
         parent = ctx->parser->node;
         node = _createTspanNode(ctx, parent, attrs, attrsLength, xmlParseAttributes);

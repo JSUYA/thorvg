@@ -55,7 +55,7 @@ static inline bool _isGroupType(SvgNodeType type)
 static Box _bounds(Paint* paint)
 {
     float x, y, w, h;
-    paint->bounds(&x, &y, &w, &h);
+    if (paint->bounds(&x, &y, &w, &h) != Result::Success) return {};
     return {x, y, w, h};
 }
 
@@ -272,6 +272,12 @@ static Matrix _useTransform(const SvgNode* node, const Box& vBox)
     return node->transform * Matrix{1, 0, use.x, 0, 1, use.y, 0, 0, 1};
 }
 
+static Matrix _nodeTransform(const SvgNode* node, const Box& vBox)
+{
+    if (node->type == SvgNodeType::Use) return _useTransform(node, vBox);
+    return node->transform ? *node->transform : tvg::identity();
+}
+
 static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, Paint** clipped)
 {
     Matrix finalTransform;
@@ -296,49 +302,40 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
         return false;
     }
 
+    shape->fillRule(node->style->clipRule);
+
     // Apply Clip Chaining
-    if (auto clipNode = node->style->clipPath.node) {
-        if (node->style->clipPath.applying) {
-            TVGLOG("SVG", "Multiple composition tried! Check out circular dependency?");
-            *clipped = nullptr;
-            return false;
-        }
-        return _applyClip(ctx, shape, shape, node, clipNode, vBox, svgPath, clipped);
-    }
+    auto clipNode = node->style->clipPath.node;
+    if (clipNode && !clipNode->style->clipPath.applying) return _applyClip(ctx, shape, shape, node, clipNode, vBox, svgPath, clipped);
 
     *clipped = shape;
     return true;
 }
 
+static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox)
+{
+    if (node->type == SvgNodeType::Image) {
+        auto image = node->node.image;
+        _resolvePercentage(&image, image.isPercentage, 4, vBox);
+        if (image.hasWidth && image.hasHeight) return {image.x, image.y, image.w, image.h};
+    }
+    auto previous = content->transform();
+    auto transform = _nodeTransform(node, vBox);
+    Matrix inv;
+    if (previous == transform) content->transform(tvg::identity());
+    else if (inverse(&transform, &inv)) content->transform(inv * previous);
+    auto bounds = _bounds(content);
+    content->transform(previous);
+    return bounds;
+}
+
 static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type, const Box& vBox)
 {
-    auto m = tvg::identity();
+    auto m = _nodeTransform(node, vBox);
     auto userSpace = (type == SvgNodeType::Mask) ? compNode->node.mask.maskContentUserSpace : compNode->node.clip.userSpace;
-    //The initial mask transformation ignored according to the SVG standard.
-    if (node->type == SvgNodeType::Use) {
-        if (type != SvgNodeType::Mask || !userSpace) m = _useTransform(node, vBox);
-    } else if (node->transform && type != SvgNodeType::Mask) {
-        m = *node->transform;
-    }
-    if (compNode->transform) {
-        m *= *compNode->transform;
-    }
+    if (compNode->transform) m *= *compNode->transform;
     if (!userSpace) {
-        auto bbox = Box{};
-        if (node->type == SvgNodeType::Use) {
-            auto useTransform = _useTransform(node, vBox);
-            Matrix inv;
-            auto prevTransform = content->transform();
-            if (inverse(&useTransform, &inv)) content->transform(inv * prevTransform);
-            bbox = _bounds(content);
-            content->transform(prevTransform);
-        } else if (node->type == SvgNodeType::Image && node->node.image.hasWidth && node->node.image.hasHeight) {
-            auto image = node->node.image;
-            _resolvePercentage(&image, image.isPercentage, 4, vBox);
-            bbox = {image.x, image.y, image.w, image.h};
-        } else {
-            bbox = _bounds(content);
-        }
+        auto bbox = _localBounds(content, node, vBox);
         m *= {bbox.w, 0, bbox.x, 0, bbox.h, bbox.y, 0, 0, 1};
     }
     return m;
@@ -346,8 +343,6 @@ static Matrix _compositionTransform(Paint* content, const SvgNode* node, const S
 
 static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, Paint** region)
 {
-    node->style->clipPath.applying = true;
-
     Paint* unionRegion = nullptr;
     Scene* scene = nullptr;
     for (auto& p : clipNode->child) {
@@ -370,8 +365,6 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
         }
     }
 
-    node->style->clipPath.applying = false;
-
     if (!unionRegion) {
         *region = nullptr;
         return false;
@@ -384,8 +377,10 @@ static bool _clipperUnion(SvgParserContext& ctx, Paint* content, const SvgNode* 
 
 static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, Paint** result)
 {
+    clipNode->style->clipPath.applying = true;
     Paint* region = nullptr;
     if (!_clipperUnion(ctx, content, node, clipNode, vBox, svgPath, &region)) {
+        clipNode->style->clipPath.applying = false;
         *result = nullptr;
         return false;
     }
@@ -395,44 +390,30 @@ static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, cons
     *result = paint;
     if (auto innerClipNode = clipNode->style->clipPath.node) {
         if (!innerClipNode->style->clipPath.applying) {
-            innerClipNode->style->clipPath.applying = true;
             auto scene = Scene::gen();
             scene->add(paint);
             if (!_applyClip(ctx, scene, content, node, innerClipNode, vBox, svgPath, result)) {
                 scene->opacity(0);
                 *result = scene;
             }
-            innerClipNode->style->clipPath.applying = false;
         }
     }
+    clipNode->style->clipPath.applying = false;
     return true;
 }
 
 static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, const SvgNode* node, const SvgNode* maskNode, const Box& vBox, const string& svgPath, bool wrap)
 {
-    node->style->mask.applying = true;
+    maskNode->style->mask.applying = true;
 
     Scene* result = target;
     if (auto mask = _sceneBuildHelper(ctx, maskNode, vBox, svgPath, true, 0)) {
         auto& maskData = maskNode->node.mask;
-        auto nodeTransform = (node->type == SvgNodeType::Use) ? _useTransform(node, vBox) : (node->transform ? *node->transform : tvg::identity());
-        if (!maskData.maskContentUserSpace) {
-            Matrix finalTransform = _compositionTransform(content, node, maskNode, SvgNodeType::Mask, vBox);
-            mask->transform(finalTransform);
-        } else if (!tvg::identity((const Matrix*)(&nodeTransform))) {
-            mask->transform(nodeTransform);
-        }
+        auto transform = _nodeTransform(node, vBox);
+        mask->transform(maskData.maskContentUserSpace ? transform : _compositionTransform(content, node, maskNode, SvgNodeType::Mask, vBox));
 
-        auto bbox = _bounds(content);
-        auto clipper = Shape::gen();
-        if (maskData.userSpace) {
-            clipper->appendRect(maskData.box.x, maskData.box.y, maskData.box.w, maskData.box.h);
-            if (!tvg::identity((const Matrix*)(&nodeTransform))) clipper->transform(nodeTransform);
-        } else {
-            auto box = _objectBoundingBox(maskData.box, bbox);
-            clipper->appendRect(box.x, box.y, box.w, box.h);
-        }
-        mask->clip(clipper);
+        auto box = maskData.userSpace ? maskData.box : _objectBoundingBox(maskData.box, _localBounds(content, node, vBox));
+        mask->clip(_rectClip(box, transform));
 
         if (wrap) {
             auto scene = Scene::gen();
@@ -442,7 +423,7 @@ static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, c
         result->mask(mask, maskData.type == SvgMaskType::Luminance ? MaskMethod::Luma : MaskMethod::Alpha);
     }
 
-    node->style->mask.applying = false;
+    maskNode->style->mask.applying = false;
     return result;
 }
 
@@ -457,18 +438,15 @@ static Paint* _applyBlend(Paint* paint, const SvgNode* node)
 
 static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath)
 {
-    if (node->style->clipPath.applying || node->style->mask.applying) {
-        TVGLOG("SVG", "Multiple composition tried! Check out circular dependency?");
-        return paint;
-    }
-
     auto clipNode = node->style->clipPath.node;
     auto maskNode = node->style->mask.node;
+    if (maskNode && maskNode->style->mask.applying) maskNode = nullptr;
 
     if (!clipNode && !maskNode) return paint;
     if ((clipNode && clipNode->child.empty()) || (maskNode && maskNode->child.empty())) {
-        Paint::rel(paint);
-        return nullptr;
+        // The accessor may refer to its content.
+        paint->visible(false);
+        return paint;
     }
 
     auto scene = Scene::gen();
@@ -477,8 +455,8 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     if (clipNode) {
         Paint* clipped = nullptr;
         if (!_applyClip(ctx, scene, paint, node, clipNode, vBox, svgPath, &clipped)) {
-            Paint::rel(scene);
-            return nullptr;
+            scene->visible(false);
+            return scene;
         }
         scene = static_cast<Scene*>(clipped);
     }
