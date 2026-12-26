@@ -1344,6 +1344,7 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
             text->opacity(style->fill.opacity);
         } else to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, style->fill.opacity);
     }
+    if (style->hidden) text->opacity(0);
 }
 
 static void _processText(const SvgNode* node, SvgXmlSpace xmlSpace, char*& trail)
@@ -1461,9 +1462,9 @@ static bool _applyFontFamily(Text* text, const SvgStyleProperty* style, bool& bo
     return false;
 }
 
-static Text* _buildText(const SvgTextNode* textNode, const Matrix* transform, const SvgNode* node, bool& bold)
+static Text* _buildText(const char* utf8, const Point& pos, const SvgNode* node, bool& bold)
 {
-    if (!textNode->text || !*textNode->text || node->style->fontSize <= 0.0f) return nullptr;
+    if (node->style->fontSize <= 0.0f) return nullptr;
 
     auto text = Text::gen();
 
@@ -1477,12 +1478,11 @@ static Text* _buildText(const SvgTextNode* textNode, const Matrix* transform, co
     text->size(size);
     if (!italic && node->style->italic) text->italic();
 
-    text->text(textNode->text);
+    text->text(utf8);
 
     TextMetrics tm;
     text->metrics(tm);
-    auto textTransform = transform ? *transform : tvg::identity();
-    translateR(&textTransform, {textNode->x + textNode->dx, textNode->y + textNode->dy - tm.ascent});
+    Matrix textTransform = {1, 0, pos.x, 0, 1, pos.y - tm.ascent, 0, 0, 1};
     text->transform(textTransform);
 
     _applyTextBaseline(text, _effectiveBaseline(node->style), textTransform);
@@ -1490,100 +1490,119 @@ static Text* _buildText(const SvgTextNode* textNode, const Matrix* transform, co
     return text;
 }
 
-static float _applySpacing(Text* text, float letterSpacing, float wordSpacing)
+static float _applySpacing(Text* text, const SvgNode* node)
 {
-    if (letterSpacing == 0.0f && wordSpacing == 0.0f) return 1.0f;
-
-    auto utf8 = text->text();
-    auto advance = 0.0f;
-    uint32_t gaps = 0;
-    uint32_t spaces = 0;
-    GlyphMetrics gm;
-    while (utf8 && *utf8) {
-        auto space = *utf8 == ' ';
-        if (text->metrics(utf8, gm, &utf8) != Result::Success) return 1.0f;
-        if (utf8 && *utf8) {
-            advance += gm.advance;
-            ++gaps;
-            if (space) ++spaces;
+    auto spacing = 0.0f;
+    auto gap = 0.0f;
+    GlyphMetrics gm = {};
+    for (auto utf8 = text->text(); utf8 && *utf8;) {
+        auto next = node->style->letterSpacing + (*utf8 == ' ' ? node->style->wordSpacing : 0.0f);
+        if (text->metrics(utf8, gm, &utf8) == Result::Success) {
+            spacing += gap;
+            gap = next;
+            continue;
         }
+        do {
+            ++utf8;
+        } while ((*utf8 & 0xc0) == 0x80);
     }
-    if (advance <= 0.0f) return 1.0f;
 
-    // Text::spacing() scales advances, so match the total offset using measured gaps.
-    auto scale = 1.0f + (letterSpacing * gaps + wordSpacing * spaces) / advance;
-    if (scale < 0.0f) scale = 0.0f;
-    text->spacing(scale, 1.0f);
-    return scale;
+    auto impl = to<TextImpl>(text);
+    if (!impl->load()) return 0.0f;
+    auto advance = impl->fm.size.x / impl->fm.scale;
+
+    // Text::spacing() scales advances, so match the origin of the last glyph.
+    auto origin = advance - gm.advance;
+    if (spacing != 0.0f && origin > 0.0f) text->spacing(std::max(0.0f, 1.0f + spacing / origin), 1.0f);
+    return advance + spacing;
 }
 
-static void _updatePos(Text* text, const SvgTextNode& textNode, float anchor, float spacingScale, Point& textPos)
+struct SvgTextLayout
 {
-    auto advance = 0.0f;
-    if (auto utf8 = text->text()) {
-        GlyphMetrics gm;
-        while (utf8 && *utf8) {
-            if (text->metrics(utf8, gm, &utf8) != Result::Success) break;
-            advance += gm.advance;
-        }
-    }
-    // Text::spacing() scales every glyph advance, so scale the measured
-    // advance the same way to stay in sync with the rendered output.
-    textPos.x = textNode.x + textNode.dx + (1.0f - anchor) * advance * spacingScale;
-    textPos.y = textNode.y + textNode.dy;
-}
+    struct Run
+    {
+        const SvgNode* node;
+        Text* text;
+        bool bold;
+    };
 
-static bool _hasPositionedTspan(const SvgNode* node, int depth)
-{
-    if (depth > 2192) {
-        TVGERR("SVG", "Infinite recursive call - stopped after %d calls! Svg file may be incorrectly formatted.", depth);
-        return true;
-    }
-    for (auto& p : node->child) {
-        if (p->type != SvgNodeType::Tspan) continue;
-        auto& textNode = p->node.text;
-        if (textNode.text && *textNode.text) return true;
-        if (_hasPositionedTspan(p, depth + 1)) return true;
-    }
-    return false;
-}
+    Array<Run> runs;
+    uint32_t chunk = 0;
+    uint32_t current = 0;
+    float gap = 0.0f;
+    Point pos = {};
 
-static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* scene, const Box& vBox, const string& svgPath, int depth, Point& textPos)
+    void anchor()
+    {
+        if (chunk == runs.count) return;
+        auto shift = runs[chunk].node->style->textAnchor * (runs[chunk].text->transform().e13 + gap - pos.x);
+        for (; chunk < runs.count; ++chunk)
+            runs[chunk].text->transform().e13 += shift;
+    }
+};
+
+static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& layout, int depth)
 {
     if (depth > 2192) {
         TVGERR("SVG", "Infinite recursive call - stopped after %d calls! Svg file may be incorrectly formatted.", depth);
         return;
     }
-    for (auto child : node->child) {
-        if (child->type != SvgNodeType::Tspan || !child->style->display) continue;
-
-        auto textNode = child->node.text;
-        _resolvePercentage(&textNode.x, textNode.isPercentage, 4, vBox);
-        if (textNode.text && *textNode.text) {
-            if (textNode.x == FLT_MAX) textNode.x = textPos.x;
-            if (textNode.y == FLT_MAX) textNode.y = textPos.y;
-
-            bool bold;
-            auto text = _buildText(&textNode, nullptr, child, bold);
-            if (text) {
-                text->align(child->style->textAnchor, 0.0f);
-                auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
-                _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
-                _applyTextFill(ctx, child->style, text, vBox, bold);
-                if (child->style->hidden) text->opacity(0);
-                scene->add(_applyEffects(ctx, text, child, vBox, svgPath, _nodeTransform(child, vBox)));
-            }
-        }
-        _buildTspanScene(ctx, child, scene, vBox, svgPath, depth + 1, textPos);
+    auto run = node->node.text;
+    _resolvePercentage(&run.x, run.isPercentage, 4, vBox);
+    auto hasText = run.text && *run.text;
+    if (hasText || !node->child.empty()) {
+        if (run.x != FLT_MAX || run.y != FLT_MAX) layout.anchor();
+        if (run.x != FLT_MAX) layout.pos.x = run.x;
+        if (run.y != FLT_MAX) layout.pos.y = run.y;
+        layout.pos += Point{run.dx, run.dy};
     }
+    if (hasText) {
+        bool bold;
+        if (auto text = _buildText(run.text, layout.pos, node, bold)) {
+            layout.pos.x += _applySpacing(text, node);
+            layout.gap = node->style->letterSpacing;
+            layout.pos.x += layout.gap;
+            layout.runs.push({node, text, bold});
+        }
+    }
+    for (auto child : node->child) {
+        if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, depth + 1);
+    }
+}
+
+static Paint* _buildTextRuns(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth, SvgTextLayout& layout)
+{
+    if (depth > 2192) {
+        TVGERR("SVG", "Infinite recursive call - stopped after %d calls! Svg file may be incorrectly formatted.", depth);
+        return nullptr;
+    }
+    auto begin = layout.current;
+    while (layout.current < layout.runs.count && layout.runs[layout.current].node == node)
+        ++layout.current;
+    if (layout.current == begin && node->child.empty()) return nullptr;
+
+    Paint* paint;
+    if (layout.current == begin + 1 && node->child.empty()) {
+        paint = layout.runs[begin].text;
+        paint->opacity(MULTIPLY(paint->opacity(), node->style->opacity));
+    } else {
+        auto scene = Scene::gen();
+        for (auto i = begin; i < layout.current; ++i)
+            scene->add(layout.runs[i].text);
+        for (auto child : node->child) {
+            if (child->type != SvgNodeType::Tspan || !child->style->display) continue;
+            if (auto run = _buildTextRuns(ctx, child, vBox, svgPath, depth + 1, layout)) scene->add(run);
+        }
+        scene->opacity(node->style->opacity);
+        paint = scene;
+    }
+    if (node->type == SvgNodeType::Text && node->transform) paint->transform(*node->transform * paint->transform());
+
+    return _applyEffects(ctx, paint, node, vBox, svgPath, _nodeTransform(node, vBox));
 }
 
 static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath)
 {
-    auto geometry = node->node.text;
-    _resolvePercentage(&geometry.x, geometry.isPercentage, 4, vBox);
-    auto textNode = &geometry;
-
     // Handle xml:space
     auto xmlSpace = node->xmlSpace;
     for (auto n = node->parent; xmlSpace == SvgXmlSpace::None && n; n = n->parent)
@@ -1593,34 +1612,15 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     _processText(node, xmlSpace, trail);
     if (trail) *trail = '\0';
 
-    bool bold;
-    if (!_hasPositionedTspan(node, 0)) {
-        if (node->style->hidden) return nullptr;
-        auto text = _buildText(textNode, node->transform, node, bold);
-        if (!text) return nullptr;
-        text->align(node->style->textAnchor, 0.0f);
-        _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _applyTextFill(ctx, node->style, text, vBox, bold);
-        return _applyEffects(ctx, text, node, vBox, svgPath, _nodeTransform(node, vBox));
-    }
+    SvgTextLayout layout;
+    _layoutText(node, vBox, layout, 0);
+    layout.anchor();
+    if (layout.runs.empty()) return nullptr;
 
-    auto scene = Scene::gen();
-    if (node->transform) scene->transform(*node->transform);
+    for (auto& run : layout.runs)
+        _applyTextFill(ctx, run.node->style, run.text, vBox, run.bold);
 
-    Point textPos = {textNode->x, textNode->y};
-
-    if (auto text = _buildText(textNode, nullptr, node, bold)) {
-        text->align(node->style->textAnchor, 0.0f);
-        auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
-        _applyTextFill(ctx, node->style, text, vBox, bold);
-        if (node->style->hidden) text->opacity(0);
-        scene->add(text);
-    }
-
-    _buildTspanScene(ctx, node, scene, vBox, svgPath, 0, textPos);
-
-    return _applyEffects(ctx, scene, node, vBox, svgPath, _nodeTransform(node, vBox));
+    return _buildTextRuns(ctx, node, vBox, svgPath, 0, layout);
 }
 
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth)
