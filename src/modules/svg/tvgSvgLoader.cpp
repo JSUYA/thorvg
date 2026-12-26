@@ -841,15 +841,15 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 importance = true;
             }
             auto valid = true;
-            if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
+            if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display) {
+                valid = false;  // keep the inherited value
+            } else if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
                 // svg 1.1 keyword set only (https://www.w3.org/TR/SVG11/text.html#DominantBaselineProperty):
                 // browsers drop the css-level text-top/text-bottom (https://www.w3.org/TR/css-inline-3/#dominant-baseline-property)
                 if (STR_AS(value, "text-top") || STR_AS(value, "text-bottom")) valid = false;
                 else valid = _toBaseline(value) != SvgBaseline::Auto || STR_AS(value, "auto");
-            } else if (styleTags[i].flag == SvgStyleFlags::ImageRendering) {
-                valid = !STR_AS(value, "inherit");  //keep the inherited value
             } else if (styleTags[i].flag == SvgStyleFlags::LetterSpacing || styleTags[i].flag == SvgStyleFlags::WordSpacing) {
                 char* end = nullptr;
                 toFloat(value, &end);
