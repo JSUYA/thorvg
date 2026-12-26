@@ -116,6 +116,13 @@ static float _findEmBaseFontSize(const SvgNode* from)
     return DEFAULT_FONT_SIZE;
 }
 
+static bool _isNumber(const char* str)
+{
+    char* end = nullptr;
+    toFloat(str, &end);
+    return end != str;
+}
+
 static bool _isPercentage(const char* end)
 {
     end = svgUtilSkipWhiteSpace(end, nullptr);
@@ -411,6 +418,7 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
     if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _copyId(&node->style->cssClass, value);
     else if (STR_AS(key, "width")) {
+        if (!_isNumber(value)) return true;
         doc->w = _toFloat(ctx->parser, value, SvgParserLengthType::Horizontal);
         if (strpbrk(value, "%vV") && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::WidthInPercent);
@@ -418,6 +426,7 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::Width);
         }
     } else if (STR_AS(key, "height")) {
+        if (!_isNumber(value)) return true;
         doc->h = _toFloat(ctx->parser, value, SvgParserLengthType::Vertical);
         if (strpbrk(value, "%vV") && !(doc->viewFlag & SvgViewFlag::Viewbox)) {
             doc->viewFlag = (doc->viewFlag | SvgViewFlag::HeightInPercent);
@@ -3605,7 +3614,7 @@ Result SvgLoader::header()
             if (viewFlag & SvgViewFlag::WidthInPercent) {
                 w *= ctx.doc->node.doc.w;
                 viewFlag = (viewFlag ^ SvgViewFlag::WidthInPercent);
-            }
+            } else if ((viewFlag & SvgViewFlag::Height) && vbox.h > 0.0f) w *= ctx.doc->node.doc.h / vbox.h;
             viewFlag = (viewFlag | SvgViewFlag::Width);
         }
         if (viewFlag & SvgViewFlag::Height) h = ctx.doc->node.doc.h;
@@ -3614,7 +3623,7 @@ Result SvgLoader::header()
             if (viewFlag & SvgViewFlag::HeightInPercent) {
                 h *= ctx.doc->node.doc.h;
                 viewFlag = (viewFlag ^ SvgViewFlag::HeightInPercent);
-            }
+            } else if ((ctx.doc->node.doc.viewFlag & SvgViewFlag::Width) && vbox.w > 0.0f) h *= w / vbox.w;
             viewFlag = (viewFlag | SvgViewFlag::Height);
         }
     //In case no viewbox and width/height data is provided the completion of loading
