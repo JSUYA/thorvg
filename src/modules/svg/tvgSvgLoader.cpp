@@ -2082,6 +2082,11 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
         tvg::free(font.src);
         font.srcLen = _srcFromUrl(value, src);
         font.src = font.srcLen ? duplicate(src, font.srcLen) : nullptr;
+    } else if (STR_AS(key, "font-weight")) {
+        auto weight = _toFontWeight(value);
+        font.weight = weight > SvgFontWeight::Invalid ? weight : SvgFontWeight::Normal;
+    } else if (STR_AS(key, "font-style")) {
+        font.italic = !strcasecmp(value, "italic") || !strcasecmp(value, "oblique");
     }
 
     return true;

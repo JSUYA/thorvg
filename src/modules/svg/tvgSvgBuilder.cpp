@@ -1878,7 +1878,8 @@ static void _loadFonts(Array<FontFace>& fonts)
 
         char* decoded = nullptr;
         size_t size;
-        if (auto type = svgParseFontDataUri(p, &decoded, size)) p.loader = LoaderMgr::loader(p.name, decoded, size, type, {Type::Text, Ownership::Copy});
+        auto name = p.weight == SvgFontWeight::Normal && !p.italic ? string(p.name) : _faceName(_compact(p.name), static_cast<int>(p.weight) / 100, p.italic);
+        if (auto type = svgParseFontDataUri(p, &decoded, size)) p.loader = LoaderMgr::loader(name.c_str(), decoded, size, type, {Type::Text, Ownership::Copy});
         tvg::free(decoded);
     }
 }

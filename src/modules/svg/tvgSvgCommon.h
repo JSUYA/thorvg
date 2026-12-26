@@ -771,6 +771,8 @@ struct FontFace
     char* src = nullptr;
     size_t srcLen = 0;
     tvg::Loader* loader = nullptr;
+    SvgFontWeight weight = SvgFontWeight::Normal;
+    bool italic = false;
 };
 
 enum struct OpenedTagType : uint8_t
