@@ -818,6 +818,11 @@ static void _handleFontFamilyAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* nod
     svgUtilReplace(&node->style->fontFamily, value);
 }
 
+static void _handleFontStyleAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->italic = strcasecmp(value, "normal");
+}
+
 static void _handleFontWeightAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->fontWeight = _toFontWeight(value);
@@ -943,6 +948,7 @@ static constexpr struct
     STYLE_DEF(dominant-baseline, DominantBaseline, SvgStyleFlags::DominantBaseline),
     STYLE_DEF(font-size, FontSize, SvgStyleFlags::FontSize),
     STYLE_DEF(font-family, FontFamily, SvgStyleFlags::FontFamily),
+    STYLE_DEF(font-style, FontStyle, SvgStyleFlags::FontStyle),
     STYLE_DEF(font-weight, FontWeight, SvgStyleFlags::FontWeight),
     STYLE_DEF(letter-spacing, LetterSpacing, SvgStyleFlags::LetterSpacing),
     STYLE_DEF(word-spacing, WordSpacing, SvgStyleFlags::WordSpacing)
@@ -1051,6 +1057,8 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 valid = STR_AS(value, "visible") || STR_AS(value, "auto") || STR_AS(value, "hidden") || STR_AS(value, "scroll") || STR_AS(value, "inherit");
             } else if (styleTags[i].flag == SvgStyleFlags::FontSize) {
                 valid = !std::isnan(_toFontSize(ctx->parser, value));
+            } else if (styleTags[i].flag == SvgStyleFlags::FontStyle) {
+                valid = !strcasecmp(value, "italic") || !strcasecmp(value, "oblique") || !strcasecmp(value, "normal");
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
                 valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || !strcasecmp(value, "initial") || svgParseColor(value, c, c, c, nullptr);
@@ -2945,6 +2953,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
     for (int i = 0; i < 3; ++i) {
         if (!(child->flags & markerFlags[i])) child->markers[i] = parent->markers[i];
     }
+    if (!(child->flags & SvgStyleFlags::FontStyle)) child->italic = parent->italic;
     if (!(child->flags & SvgStyleFlags::FontFamily)) svgUtilReplace(&child->fontFamily, parent->fontFamily);
     if (!(child->flags & SvgStyleFlags::Visibility)) child->hidden = parent->hidden;
     if (!(child->flags & SvgStyleFlags::ClipRule)) child->clipRule = parent->clipRule;

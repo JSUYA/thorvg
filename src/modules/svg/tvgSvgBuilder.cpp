@@ -1449,6 +1449,7 @@ static Text* _buildText(const SvgTextNode* textNode, SvgXmlSpace xmlSpace, const
         text->font(nullptr);         //fallback to any available font
     }
     text->size(size);
+    if (node->style->italic) text->italic();
 
     auto processedText = _processText(textNode->text, xmlSpace);
     text->text(processedText);

@@ -204,7 +204,8 @@ enum struct SvgStyleFlags : uint64_t
     MarkerEnd = 0x8000000000ULL,
     Overflow = 0x10000000000ULL,
     FontFamily = 0x20000000000ULL,
-    FontSize = 0x40000000000ULL
+    FontSize = 0x40000000000ULL,
+    FontStyle = 0x80000000000ULL
 };
 
 constexpr SvgStyleFlags markerFlags[] = {SvgStyleFlags::MarkerStart, SvgStyleFlags::MarkerMid, SvgStyleFlags::MarkerEnd};
@@ -692,6 +693,7 @@ struct SvgStyleProperty
     bool floodCurrent;
     bool filterSRGB;
     bool stopCurrent;
+    bool italic;
     bool letterSpacingRelative;
     bool wordSpacingRelative;
     bool overflowHidden;
