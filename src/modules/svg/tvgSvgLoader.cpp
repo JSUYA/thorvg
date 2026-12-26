@@ -676,6 +676,11 @@ static void _handleFloodOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* n
     node->style->floodOpacity = _toOpacity(value);
 }
 
+static void _handleColorInterpolationFiltersAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    node->style->filterSRGB = !strcasecmp(value, "sRGB");
+}
+
 static void _handleStopColorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto& color = node->style->stopColor;
@@ -867,6 +872,7 @@ static constexpr struct
     STYLE_DEF(paint-order, PaintOrder, SvgStyleFlags::PaintOrder),
     STYLE_DEF(flood-color, FloodColor, SvgStyleFlags::FloodColor),
     STYLE_DEF(flood-opacity, FloodOpacity, SvgStyleFlags::FloodOpacity),
+    STYLE_DEF(color-interpolation-filters, ColorInterpolationFilters, SvgStyleFlags::ColorInterpolationFilters),
     STYLE_DEF(stop-color, StopColor, SvgStyleFlags::StopColor),
     STYLE_DEF(stop-opacity, StopOpacity, SvgStyleFlags::StopOpacity),
     STYLE_DEF(filter, Filter, SvgStyleFlags::Filter),
@@ -1297,7 +1303,7 @@ static SvgNode* _createSymbolNode(SvgParserContext* ctx, SvgNode* parent, const 
 static void _filterInput(const SvgFilterNode& filter, uint32_t count, const char* value, SvgFilterNode::Result& input, bool single = false)
 {
     if (STR_AS(value, "SourceGraphic")) input = {};
-    else if (STR_AS(value, "SourceAlpha")) input = {nullptr, SvgFilterInput::SourceAlpha};
+    else if (STR_AS(value, "SourceAlpha")) input = {nullptr, SvgFilterInput::SourceAlpha, true};
     else if (STR_AS(value, "BackgroundAlpha") || STR_AS(value, "BackgroundImage") || STR_AS(value, "FillPaint") || STR_AS(value, "StrokePaint")) {
         // The first effect with a single input falls back to its default one, the source graphic.
         if (!single || input.output != SvgFilterInput::SourceGraphic) input = {nullptr, SvgFilterInput::Unsupported};
@@ -1308,6 +1314,68 @@ static void _filterInput(const SvgFilterNode& filter, uint32_t count, const char
             break;
         }
     }
+}
+
+// Only a constant color or the original one can be kept while scaling the alpha. The color factors don't matter for a black input.
+static bool _colorMatrix(const float* m, bool black, SvgGaussianBlurNode& effect)
+{
+    if (m[15] != 0.0f || m[16] != 0.0f || m[17] != 0.0f || m[19] != 0.0f || !(m[18] >= 0.0f && m[18] <= 1.0f)) return false;
+    effect.opacity = remap255(m[18]);
+
+    constexpr float identity[] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0};
+    if (!memcmp(m, identity, sizeof(identity))) {
+        effect.type = SvgFilterEffect::Opacity;
+        return true;
+    }
+
+    for (int i = 0; i < 3; ++i, m += 5) {
+        if (!black && (m[0] != 0.0f || m[1] != 0.0f || m[2] != 0.0f)) return false;
+        // A color depending on the alpha isn't constant, unless it always clamps to zero, as Inkscape writes it.
+        if (!std::isfinite(m[4]) || m[3] > 0.0f || (m[3] < 0.0f && m[4] > 0.0f)) return false;
+        effect.rgb[i] = tvg::clamp(m[4], 0.0f, 1.0f);
+    }
+    return true;
+}
+
+static unsigned _parseValues(const char* str, float* values, unsigned size)
+{
+    float value;
+    unsigned count = 0;
+    for (; svgParseNumber(&str, nullptr, &value); ++count) {
+        if (count < size) values[count] = value;
+    }
+    return count;
+}
+
+static void _createTransferNode(SvgNode* parent, const char* tag, const char* buf, unsigned length)
+{
+    struct Transfer
+    {
+        float slope = 1.0f, intercept = 0.0f, table[2] = {};
+        unsigned count = 0;
+        char type = 'i';
+    } transfer;
+
+    xmlParseAttributes(buf, length, [](void* data, const char* key, const char* value) {
+        auto& p = *static_cast<Transfer*>(data);
+        if (STR_AS(key, "type")) p.type = *value;
+        else if (STR_AS(key, "slope")) svgParseNumber(&value, nullptr, &p.slope);
+        else if (STR_AS(key, "intercept")) svgParseNumber(&value, nullptr, &p.intercept);
+        else if (STR_AS(key, "tableValues")) p.count = _parseValues(value, p.table, 2);
+        return true; }, &transfer);
+
+    if (transfer.type == 'i') return;
+
+    if (transfer.type == 't' && transfer.count == 2) {
+        transfer.intercept = transfer.table[0];
+        transfer.slope = transfer.table[1] - transfer.table[0];
+        transfer.type = 'l';
+    }
+
+    auto alpha = STR_AS(tag, "feFuncA");
+    if (transfer.type != 'l' || transfer.intercept != 0.0f || !(alpha ? (transfer.slope >= 0.0f && transfer.slope <= 1.0f) : transfer.slope == 1.0f)) {
+        parent->parent->node.filter.results.last().output = SvgFilterInput::Unsupported;
+    } else if (alpha) parent->node.gaussianBlur.opacity = remap255(transfer.slope);
 }
 
 static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, const char* tag, const char* buf, unsigned length)
@@ -1325,6 +1393,8 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
     } else if (STR_AS(tag, "feOffset")) effect.type = SvgFilterEffect::Offset;
     else if (STR_AS(tag, "feFlood")) effect.type = SvgFilterEffect::Flood;
     else if (STR_AS(tag, "feMerge")) effect.type = SvgFilterEffect::Merge;
+    else if (STR_AS(tag, "feColorMatrix")) effect.type = SvgFilterEffect::Fill;
+    else if (STR_AS(tag, "feComponentTransfer")) effect.type = SvgFilterEffect::Opacity;
     else if (STR_AS(tag, "feBlend") || STR_AS(tag, "feComposite")) effect.type = SvgFilterEffect::Blend;
     else if (!STR_AS(tag, "feGaussianBlur")) {
         TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tag);
@@ -1338,7 +1408,9 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
         SvgFilterNode& filter;
         SvgFilterNode::Result in, in2;
         char* name;
-        bool single, over;
+        bool single, over;  // over: the operator of a composite or a color matrix given by its values
+        float matrix[20];
+        unsigned count;
     } primitive{ctx, filter, last, last, nullptr, effect.type <= SvgFilterEffect::Offset, true};
 
     xmlParseAttributes(buf, length, [](void* data, const char* key, const char* value) {
@@ -1347,6 +1419,8 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
         else if (STR_AS(key, "in")) _filterInput(p.filter, p.filter.results.count, value, p.in, p.single);
         else if (STR_AS(key, "in2")) _filterInput(p.filter, p.filter.results.count, value, p.in2);
         else if (STR_AS(key, "operator")) p.over = STR_AS(value, "over");
+        else if (STR_AS(key, "type")) p.over = !STR_AS(value, "saturate") && !STR_AS(value, "hueRotate") && !STR_AS(value, "luminanceToAlpha");
+        else if (STR_AS(key, "values")) p.count = _parseValues(value, p.matrix, 20);
         else _attrParseGaussianBlurNode(p.ctx, key, value);
         return true; }, &primitive);
 
@@ -1354,10 +1428,17 @@ static SvgNode* _createFilterPrimitive(SvgParserContext* ctx, SvgNode* parent, c
     auto standalone = effect.type == SvgFilterEffect::Flood || effect.type == SvgFilterEffect::Merge;
     if (!standalone && primitive.in.output == SvgFilterInput::Unsupported) supported = false;
     if (blend && (!primitive.over || primitive.in2.output == SvgFilterInput::Unsupported)) supported = false;
+    if (effect.type == SvgFilterEffect::Fill) {
+        if (primitive.over && primitive.count != 20) effect.type = SvgFilterEffect::Opacity;
+        else if (!primitive.over || !_colorMatrix(primitive.matrix, primitive.in.black, effect)) supported = false;
+    }
     effect.input = primitive.in.output;
     effect.input2 = primitive.in2.output;
 
-    SvgFilterNode::Result result = {primitive.name, supported ? int32_t(parent->child.count) : SvgFilterInput::Unsupported};
+    SvgFilterNode::Result result = {primitive.name, supported ? int32_t(parent->child.count) : SvgFilterInput::Unsupported, primitive.in.black};
+    if (effect.type == SvgFilterEffect::Fill) result.black = effect.rgb[0] == 0.0f && effect.rgb[1] == 0.0f && effect.rgb[2] == 0.0f;
+    else if (blend) result.black &= primitive.in2.black && effect.blend == BlendMethod::Normal;
+    else if (standalone || effect.type == SvgFilterEffect::DropShadow) result.black = false;
     filter.results.push(result);
 
     return node;
@@ -2773,6 +2854,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
     if (!(child->flags & SvgStyleFlags::DominantBaseline)) child->dominantBaseline = parent->dominantBaseline;
     if (!(child->flags & SvgStyleFlags::LetterSpacing)) child->letterSpacing = parent->letterSpacing;
     if (!(child->flags & SvgStyleFlags::WordSpacing)) child->wordSpacing = parent->wordSpacing;
+    if (!(child->flags & SvgStyleFlags::ColorInterpolationFilters)) child->filterSRGB = parent->filterSRGB;
     if (!(child->flags & SvgStyleFlags::ImageRendering)) child->imageRendering = parent->imageRendering;
 }
 
@@ -3112,6 +3194,7 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
     parent = ctx->stack.empty() ? ctx->doc : ctx->stack.last();
     if (parent && parent->type == SvgNodeType::GaussianBlur) {
         if (parent->node.gaussianBlur.type == SvgFilterEffect::Merge && STR_AS(tagName, "feMergeNode")) _createMergeNode(ctx, parent, attrs, attrsLength);
+        else if (parent->node.gaussianBlur.type == SvgFilterEffect::Opacity && !strncmp(tagName, "feFunc", 6)) _createTransferNode(parent, tagName, attrs, attrsLength);
         if (!empty) ctx->gradientStack.push(nullptr);
         return;
     }
@@ -3436,8 +3519,17 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
     _styleInherit(node->style, parentStyle);
     if (node->type == SvgNodeType::GaussianBlur) {
         auto& effect = node->node.gaussianBlur;
-        effect.color = node->style->floodCurrent ? node->style->color : node->style->floodColor;
-        effect.opacity = node->style->floodOpacity;
+        if (effect.type == SvgFilterEffect::Fill) {
+            // linearRGB to sRGB: https://www.w3.org/TR/css-color-4/#color-conversion-code
+            auto channel = [&](float v) {
+                if (!node->style->filterSRGB) v = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+                return remap255(v);
+            };
+            effect.color = {channel(effect.rgb[0]), channel(effect.rgb[1]), channel(effect.rgb[2]), 255};
+        } else if (effect.type == SvgFilterEffect::DropShadow || effect.type == SvgFilterEffect::Flood) {
+            effect.color = node->style->floodCurrent ? node->style->color : node->style->floodColor;
+            effect.opacity = node->style->floodOpacity;
+        }
     }
     if (node->style->letterSpacingRelative) {
         node->style->letterSpacing *= _findEmBaseFontSize(node);

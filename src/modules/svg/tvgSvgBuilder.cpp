@@ -524,6 +524,8 @@ static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgG
         auto& color = gauss.color;
         scene->add(SceneEffect::DropShadow, color.r, color.g, color.b, int(MULTIPLY(color.a, gauss.opacity)),
                    double(90.0f + rad2deg(atan2f(dy, dx))), double(hypotf(dx, dy)), double(sigmaX), 55);
+    } else if (gauss.type == SvgFilterEffect::Fill) {
+        scene->add(SceneEffect::Fill, gauss.color.r, gauss.color.g, gauss.color.b, gauss.opacity);
     } else if (tvg::equal(sigmaX, sigmaY)) {
         if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
     } else {
@@ -586,6 +588,7 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
 
     switch (effect.type) {
         case SvgFilterEffect::Blur:
+        case SvgFilterEffect::Fill:
         case SvgFilterEffect::DropShadow: {
             scene = _filterInput(source, effect.input, region, depth);
             if (scene) _applyEffect(source, scene, effect);
@@ -598,6 +601,11 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
             auto dx = effect.dx * (userSpace ? 1.0f : source.bbox.w);
             auto dy = effect.dy * (userSpace ? 1.0f : source.bbox.h);
             scene->translate(dx * m.e11 + dy * m.e12, dx * m.e21 + dy * m.e22);
+            break;
+        }
+        case SvgFilterEffect::Opacity: {
+            scene = _filterInput(source, effect.input, region, depth);
+            if (scene && effect.opacity < 255) scene = _groupOpacity(scene, effect.opacity);
             break;
         }
         case SvgFilterEffect::Blend: {

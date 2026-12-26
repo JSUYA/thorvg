@@ -157,6 +157,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
         to->floodCurrent = from->floodCurrent;
     }
     if (_cascade(to, from, SvgStyleFlags::FloodOpacity)) to->floodOpacity = from->floodOpacity;
+    if (_cascade(to, from, SvgStyleFlags::ColorInterpolationFilters)) to->filterSRGB = from->filterSRGB;
     if (_cascade(to, from, SvgStyleFlags::StopColor)) {
         to->stopColor = from->stopColor;
         to->stopCurrent = from->stopCurrent;
