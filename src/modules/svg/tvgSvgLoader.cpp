@@ -3234,7 +3234,7 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     char tagName[20] = "";
     auto sz = _svgLoaderParserXmlTagName(content, tagName, sizeof(tagName));
     if (sz < 0) return;
-    if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "a"))) {
+    if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "textPath") || STR_AS(tagName, "a"))) {
         auto node = ctx->parser->node;
         if (node->type == SvgNodeType::Tspan) ctx->parser->node = node->parent;
         return;
@@ -3400,9 +3400,20 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
 
         if (!node) return;
         if (!empty) ctx->stack.push(node);
-    } else if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "a"))) {
+    } else if (ctx->openedTag == OpenedTagType::Text && (STR_AS(tagName, "tspan") || STR_AS(tagName, "textPath") || STR_AS(tagName, "a"))) {
         parent = ctx->parser->node;
         node = _createTspanNode(ctx, parent, attrs, attrsLength, xmlParseAttributes);
+        if (STR_AS(tagName, "textPath")) {
+            ctx->textPaths.push({node, nullptr});
+            xmlParseAttributes(attrs, attrsLength, [](void* data, const char* key, const char* value) {
+                auto ctx = static_cast<SvgParserContext*>(data);
+                auto& id = ctx->textPaths.last().id;
+                if (xmlIsHref(key, id)) {
+                    tvg::free(id);
+                    id = _idFromHref(value);
+                }
+                return true; }, ctx);
+        }
         if (empty) ctx->parser->node = parent;
     } else if ((method = _findGraphicsFactory(tagName))) {
         node = method(ctx, parent, attrs, attrsLength, xmlParseAttributes);
@@ -3432,9 +3443,8 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
         if (!empty) ctx->gradientStack.push(gradient);
     } else {
         if (!empty) {
-            if (STR_AS(tagName, "title") || STR_AS(tagName, "desc") || STR_AS(tagName, "metadata")) ctx->gradientStack.push(nullptr);
-            else if (ctx->openedTag != OpenedTagType::Text) ctx->stack.push(_createDefsNode(ctx, nullptr, nullptr, 0, nullptr));
-            else if (!STR_AS(tagName, "textPath")) ctx->gradientStack.push(nullptr);
+            if (ctx->openedTag == OpenedTagType::Text || STR_AS(tagName, "title") || STR_AS(tagName, "desc") || STR_AS(tagName, "metadata")) ctx->gradientStack.push(nullptr);
+            else ctx->stack.push(_createDefsNode(ctx, nullptr, nullptr, 0, nullptr));
         }
         if (!isIgnoreUnsupportedLogElements(tagName)) TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tagName);
     }
@@ -3891,6 +3901,12 @@ void SvgLoader::run(unsigned tid)
             if (ctx.doc) {
                 auto defs = ctx.doc->node.doc.defs;
 
+                for (auto& p : ctx.textPaths) {
+                    auto path = p.id ? _findNodeById(ctx.doc, p.id) : nullptr;
+                    if (!path && p.id) path = _findNodeById(defs, p.id);
+                    // only a path or a basic shape, which are declared from the circle to the rect except for the image
+                    if (!path || path->type < SvgNodeType::Circle || path->type > SvgNodeType::Rect || path->type == SvgNodeType::Image) p.node->excluded = true;
+                }
                 if (!ctx.cloneNodes.empty()) _clonePostponedNodes(&ctx.cloneNodes, ctx.doc);
 
                 _updateStops(&ctx);
@@ -3953,6 +3969,9 @@ void SvgParserContext::clear(bool all)
     for (auto& marker : markers)
         tvg::free(marker.id);
     markers.reset();
+    for (auto& p : textPaths)
+        tvg::free(p.id);
+    textPaths.reset();
     for (auto& p : filterFunctions)
         tvg::free(p.url);
     filterFunctions.reset();
