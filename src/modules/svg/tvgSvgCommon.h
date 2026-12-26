@@ -470,6 +470,7 @@ struct SvgDash
 {
     Array<float> array;
     float offset;
+    float pathLength;
 };
 
 struct SvgStyleGradient
