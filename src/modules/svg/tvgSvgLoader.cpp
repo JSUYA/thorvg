@@ -935,6 +935,8 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
             auto valid = true;
             if (!strcasecmp(value, "inherit") && styleTags[i].flag != SvgStyleFlags::FontWeight && styleTags[i].flag != SvgStyleFlags::Display) {
                 valid = false;  // keep the inherited value
+            } else if (styleTags[i].flag == SvgStyleFlags::BlendMode) {
+                valid = style;
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor) {
                 uint8_t c;
                 valid = !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
