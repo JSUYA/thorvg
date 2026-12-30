@@ -1553,7 +1553,7 @@ static Text* _buildText(const char* utf8, const Point& pos, const SvgNode* node,
     return text;
 }
 
-static float _applySpacing(Text* text, const SvgNode* node)
+static float _applySpacing(Text* text, const SvgNode* node, float& last, float& scale)
 {
     auto spacing = 0.0f;
     auto gap = 0.0f;
@@ -1570,10 +1570,16 @@ static float _applySpacing(Text* text, const SvgNode* node)
         } while ((*utf8 & 0xc0) == 0x80);
     }
 
+    last = gm.advance;
+
     // Text::spacing() scales advances, so match the origin of the last glyph.
     auto advance = _textAdvance(text);
     auto origin = advance - gm.advance;
-    if (spacing != 0.0f && origin > 0.0f) text->spacing(std::max(0.0f, 1.0f + spacing / origin), 1.0f);
+    scale = 1.0f;
+    if (spacing != 0.0f && origin > 0.0f) {
+        scale = std::max(0.0f, 1.0f + spacing / origin);
+        text->spacing(scale, 1.0f);
+    }
     return advance + spacing;
 }
 
@@ -1584,12 +1590,14 @@ struct SvgTextLayout
         const SvgNode* node;
         Text* text;
         bool bold;
+        float spacing;
     };
 
     Array<Run> runs;
     uint32_t chunk = 0;
     uint32_t current = 0;
     float gap = 0.0f;
+    float last = 0.0f;
     Point pos = {};
 
     void anchor()
@@ -1608,7 +1616,7 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         return;
     }
     auto run = node->node.text;
-    _resolvePercentage(&run.x, run.isPercentage, 4, vBox);
+    _resolvePercentage(&run.x, run.isPercentage, 5, vBox);
     auto hasText = run.text && *run.text;
     if (hasText || !node->child.empty()) {
         if (run.x != FLT_MAX || run.y != FLT_MAX) layout.anchor();
@@ -1616,18 +1624,37 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         if (run.y != FLT_MAX) layout.pos.y = run.y;
         layout.pos += Point{run.dx, run.dy};
     }
+    auto first = layout.runs.count;
+    auto begin = layout.pos.x;
     if (hasText) {
         bool bold;
         if (auto text = _buildText(run.text, layout.pos, node, bold)) {
-            layout.pos.x += _applySpacing(text, node);
+            float spacing;
+            layout.pos.x += _applySpacing(text, node, layout.last, spacing);
             layout.gap = node->style->letterSpacing;
             layout.pos.x += layout.gap;
-            layout.runs.push({node, text, bold});
+            layout.runs.push({node, text, bold, spacing});
         }
     }
     for (auto child : node->child) {
         if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, depth + 1);
     }
+
+    if (run.textLength <= 0.0f || layout.chunk > first || layout.runs.count == first) return;
+
+    auto fixed = run.spacingAndGlyphs ? 0.0f : layout.last;
+    auto ratio = std::max(0.0f, (run.textLength - fixed) / (layout.pos.x - layout.gap - begin - fixed));
+    if (!std::isfinite(ratio)) return;
+    for (auto p = layout.runs.data + first; p < layout.runs.end(); ++p) {
+        auto& m = p->text->transform();
+        m.e13 = begin + (m.e13 - begin) * ratio;
+        if (run.spacingAndGlyphs) scaleR(&m, {ratio, 1.0f});
+        else {
+            p->spacing *= ratio;
+            p->text->spacing(p->spacing, 1.0f);
+        }
+    }
+    layout.pos.x = begin + run.textLength + layout.gap;
 }
 
 static Paint* _buildTextRuns(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth, SvgTextLayout& layout)
