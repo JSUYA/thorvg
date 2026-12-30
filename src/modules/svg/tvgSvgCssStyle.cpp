@@ -152,6 +152,11 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
     if (_cascade(to, from, SvgStyleFlags::TextAnchor)) to->textAnchor = from->textAnchor;
     if (_cascade(to, from, SvgStyleFlags::AlignmentBaseline)) to->alignmentBaseline = from->alignmentBaseline;
     if (_cascade(to, from, SvgStyleFlags::DominantBaseline)) to->dominantBaseline = from->dominantBaseline;
+    if (_cascade(to, from, SvgStyleFlags::FloodColor)) {
+        to->floodColor = from->floodColor;
+        to->floodCurrent = from->floodCurrent;
+    }
+    if (_cascade(to, from, SvgStyleFlags::FloodOpacity)) to->floodOpacity = from->floodOpacity;
     if (_cascade(to, from, SvgStyleFlags::StopColor)) {
         to->stopColor = from->stopColor;
         to->stopCurrent = from->stopCurrent;
