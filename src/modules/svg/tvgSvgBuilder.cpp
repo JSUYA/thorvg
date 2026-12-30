@@ -37,6 +37,7 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox);
 static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform);
 static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, const Matrix& transform, Paint** result);
 static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
@@ -318,6 +319,44 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
     return true;
 }
 
+// Paint::bounds() covers the stroke as well, which the object bounding box must ignore.
+static void _geometryBounds(Paint* paint, const Matrix& m, BBox& box)
+{
+    if (paint->type() == Type::Scene) {
+        for (auto child : static_cast<Scene*>(paint)->paints())
+            _geometryBounds(child, m * child->transform(), box);
+        return;
+    }
+
+    Paint* geometry;
+    if (paint->type() == Type::Text) {
+        if (static_cast<Text*>(paint)->length() == 0) return;
+        geometry = paint->duplicate();
+    } else {
+        auto shape = Shape::gen();
+        if (paint->type() == Type::Shape) {
+            const PathCommand* cmds;
+            const Point* pts;
+            uint32_t cmdsCnt, ptsCnt;
+            static_cast<Shape*>(paint)->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
+            shape->appendPath(cmds, cmdsCnt, pts, ptsCnt);
+        } else {
+            auto w = 0.0f, h = 0.0f;
+            static_cast<Picture*>(paint)->size(&w, &h);
+            shape->appendRect(0.0f, 0.0f, w, h);
+        }
+        geometry = shape;
+    }
+    geometry->transform(m);
+
+    float x, y, w, h;
+    if (geometry->bounds(&x, &y, &w, &h) == Result::Success && w < FLT_MAX && h < FLT_MAX) {
+        box.min = tvg::min(box.min, {x, y});
+        box.max = tvg::max(box.max, {x + w, y + h});
+    }
+    Paint::rel(geometry);
+}
+
 static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     if (node->type == SvgNodeType::Image) {
@@ -325,13 +364,22 @@ static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox, co
         _resolvePercentage(&image, image.isPercentage, 4, vBox);
         if (image.hasWidth && image.hasHeight) return {image.x, image.y, image.w, image.h};
     }
-    auto previous = content->transform();
-    Matrix inv;
-    if (previous == transform) content->transform(tvg::identity());
-    else if (inverse(&transform, &inv)) content->transform(inv * previous);
-    auto bounds = _bounds(content);
-    content->transform(previous);
-    return bounds;
+    BBox box;
+    box.init();
+    if (content->type() == Type::Shape) _geometryBounds(content, tvg::identity(), box);
+    else if (node->type >= SvgNodeType::Circle && node->type <= SvgNodeType::Rect && node->type != SvgNodeType::Image) {
+        auto shape = Shape::gen();
+        _recognizeShape(node, shape, vBox);
+        auto bounds = _bounds(shape);
+        Paint::rel(shape);
+        return bounds;
+    } else {
+        Matrix inv;
+        if (!inverse(&transform, &inv)) inv = tvg::identity();
+        _geometryBounds(content, inv * content->transform(), box);
+    }
+    if (box.min.x > box.max.x) return {};
+    return {box.min.x, box.min.y, box.w(), box.h()};
 }
 
 static Matrix _compositionTransform(Paint* content, const SvgNode* node, const SvgNode* compNode, SvgNodeType type, const Box& vBox, const Matrix& transform)
@@ -629,7 +677,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     return _applyEffects(ctx, vg, node, vBox, svgPath, _nodeTransform(node, vBox));
 }
 
-static bool _recognizeShape(SvgNode* node, Shape* shape, const Box& vBox)
+static bool _recognizeShape(const SvgNode* node, Shape* shape, const Box& vBox)
 {
     switch (node->type) {
         case SvgNodeType::Path: {
