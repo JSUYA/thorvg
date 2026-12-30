@@ -111,6 +111,12 @@ static bool _xmlEncodeChar(uint32_t code, char*& dst)
 
 static unsigned _xmlDecodeEntities(const char* itr, const char* itrEnd, char* decoded)
 {
+    auto len = itrEnd - itr;
+    if (len >= 16 && !memchr(itr, '&', len)) {
+        memcpy(decoded, itr, len);
+        decoded[len] = '\0';
+        return len;
+    }
     auto dst = decoded;
     while (itr < itrEnd) {
         if (itrEnd - itr >= 4 && itr[0] == '&' && itr[1] == '#') {
@@ -152,13 +158,11 @@ static const char* _xmlFindStartTag(const char* itr, const char* itrEnd)
 
 static const char* _xmlFindEndTag(const char* itr, const char* itrEnd)
 {
-    bool insideQuote[2] = {false, false}; // 0: ", 1: '
     for (; itr < itrEnd; itr++) {
-        if (*itr == '"' && !insideQuote[1]) insideQuote[0] = !insideQuote[0];
-        if (*itr == '\'' && !insideQuote[0]) insideQuote[1] = !insideQuote[1];
-        if (!insideQuote[0] && !insideQuote[1]) {
-            if ((*itr == '>') || (*itr == '<'))
-                return itr;
+        if ((*itr == '>') || (*itr == '<')) return itr;
+        if ((*itr == '"') || (*itr == '\'')) {
+            itr = (const char*)memchr(itr + 1, *itr, itrEnd - itr - 1);
+            if (!itr) return nullptr;
         }
     }
     return nullptr;
@@ -291,7 +295,8 @@ static bool _parseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb
     if (!buf) return false;
 
     const char *itr = buf, *itrEnd = buf + bufLength;
-    char* tmpBuf = tvg::malloc<char>(bufLength + 1);
+    char local[256];
+    auto tmpBuf = bufLength < sizeof(local) ? local : tvg::malloc<char>(bufLength + 1);
 
     if (!tmpBuf) return false;
 
@@ -358,11 +363,11 @@ static bool _parseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb
     }
 
 success:
-    tvg::free(tmpBuf);
+    if (tmpBuf != local) tvg::free(tmpBuf);
     return true;
 
 error:
-    tvg::free(tmpBuf);
+    if (tmpBuf != local) tvg::free(tmpBuf);
     return false;
 }
 
