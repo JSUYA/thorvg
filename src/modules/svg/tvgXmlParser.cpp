@@ -76,9 +76,6 @@ struct XmlEntity
 };
 
 static constexpr XmlEntity xmlEntities[] = {
-    {"&#10;", 5, '\n'},
-    {"&#035;", 6, '#'},
-    {"&#039;", 6, '\''},
     {"&quot;", 6, '"'},
     {"&nbsp;", 6, ' '},
     {"&apos;", 6, '\''},
@@ -95,10 +92,39 @@ static const XmlEntity* _xmlFindEntity(const char* itr, const char* itrEnd)
     return nullptr;
 }
 
+static bool _xmlEncodeChar(uint32_t code, char*& dst)
+{
+    if (!code || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return false;
+
+    if (code < 0x80) *dst++ = char(code);
+    else {
+        auto count = (code < 0x800) ? 1 : ((code < 0x10000) ? 2 : 3);
+        for (auto i = count; i > 0; --i) {
+            dst[i] = char(0x80 | (code & 0x3f));
+            code >>= 6;
+        }
+        *dst = char((0xff << (7 - count)) | code);
+        dst += count + 1;
+    }
+    return true;
+}
+
 static unsigned _xmlDecodeEntities(const char* itr, const char* itrEnd, char* decoded)
 {
     auto dst = decoded;
     while (itr < itrEnd) {
+        if (itrEnd - itr >= 4 && itr[0] == '&' && itr[1] == '#') {
+            auto hex = itr[2] == 'x';
+            auto p = itr + (hex ? 3 : 2);
+            uint32_t code = 0;
+            for (; p < itrEnd && code <= 0x10ffff && (hex ? isxdigit((unsigned char)*p) : isdigit((unsigned char)*p)); ++p) {
+                code = code * (hex ? 16 : 10) + (*p <= '9' ? *p - '0' : tolower(*p) - 'a' + 10);
+            }
+            if (p < itrEnd && *p == ';' && _xmlEncodeChar(code, dst)) {
+                itr = p + 1;
+                continue;
+            }
+        }
         auto entity = (*itr == '&') ? _xmlFindEntity(itr, itrEnd) : nullptr;
         if (!entity) *dst++ = *itr++;
         else {
