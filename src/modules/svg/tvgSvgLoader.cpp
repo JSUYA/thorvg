@@ -209,9 +209,12 @@ static int _toOpacity(const char* str)
     char* end = nullptr;
     auto opacity = toFloat(str, &end);
 
-    if (end) {
-        if (end[0] == '%' && end[1] == '\0') return lrint(opacity * 2.55f);
-        else if (*end == '\0') return lrint(opacity * 255);
+    if (end != str && std::isfinite(opacity)) {
+        if (*end == '%') {
+            opacity /= 100.0f;
+            ++end;
+        }
+        if (!*end) return remap255<int>(tvg::clamp(opacity, 0.0f, 1.0f));
     }
     return 255;
 }

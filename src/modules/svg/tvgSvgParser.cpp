@@ -76,24 +76,6 @@ static void _hslToRgb(float h, float s, float l, uint8_t& r, uint8_t& g, uint8_t
     b = (uint8_t)nearbyint(tb * 255.0f);
 }
 
-static unsigned char _parseColor(const char* value, char** end)
-{
-    auto r = toFloat(value, end);
-    *end = (char*)svgUtilSkipWhiteSpace(*end, nullptr);
-    if (**end == '%') {
-        r = 255 * r / 100;
-        (*end)++;
-    }
-    *end = (char*)svgUtilSkipWhiteSpace(*end, nullptr);
-
-    if (r < 0 || r > 255) {
-        *end = nullptr;
-        return 0;
-    }
-
-    return lrint(r);
-}
-
 // sorted by name
 static constexpr struct
 {
@@ -219,6 +201,7 @@ static constexpr struct
     {"plum", {0xdd, 0xa0, 0xdd}},
     {"powderblue", {0xb0, 0xe0, 0xe6}},
     {"purple", {0x80, 0x00, 0x80}},
+    {"rebeccapurple", {0x66, 0x33, 0x99}},
     {"red", {0xff, 0x00, 0x00}},
     {"rosybrown", {0xbc, 0x8f, 0x8f}},
     {"royalblue", {0x41, 0x69, 0xe1}},
@@ -248,29 +231,24 @@ static constexpr struct
     {"yellow", {0xff, 0xff, 0x00}},
     {"yellowgreen", {0x9a, 0xcd, 0x32}}};
 
-static bool _parseHexColor(const char* str, size_t len, uint8_t& r, uint8_t& g, uint8_t& b)
+static bool _parseHexColor(const char* str, size_t len, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t* a)
 {
-    if (len != 4 && len != 7) return false;
+    if (len != 4 && len != 5 && len != 7 && len != 9) return false;
 
-    auto value = [](char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-
-    int8_t hex[6];
+    uint8_t hex[8];
     auto count = len - 1;
     for (size_t i = 0; i < count; ++i) {
-        hex[i] = value(str[i + 1]);
-        if (hex[i] < 0) return false;
+        if (!isxdigit((unsigned char)str[i + 1])) return false;
+        hex[i] = _hexCharToDec(str[i + 1]);
     }
 
-    if (len == 4) {
+    if (len <= 5) {
+        if (a && len == 5) *a = hex[3] * 17;
         r = hex[0] * 17;
         g = hex[1] * 17;
         b = hex[2] * 17;
     } else {
+        if (a && len == 9) *a = (hex[6] << 4) | hex[7];
         r = (hex[0] << 4) | hex[1];
         g = (hex[2] << 4) | hex[3];
         b = (hex[4] << 4) | hex[5];
@@ -278,28 +256,55 @@ static bool _parseHexColor(const char* str, size_t len, uint8_t& r, uint8_t& g, 
     return true;
 }
 
-static bool _parseColor(const char* str, bool alpha, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t* a)
+static bool _parseColor(const char* str, bool hsl, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t* a)
 {
-    char *red, *green, *blue;
-    auto tr = _parseColor(str + (alpha ? 5 : 4), &red);
-    if (!red || *red != ',') return false;
-    auto tg = _parseColor(red + 1, &green);
-    if (!green || *green != ',') return false;
-    auto tb = _parseColor(green + 1, &blue);
-
-    if (alpha) {
-        if (!blue || *blue != ',') return false;
+    float channels[4] = {0, 0, 0, 1};
+    auto comma = false;
+    auto percent = false;
+    for (int i = 0; i < 4; ++i) {
+        str = svgUtilSkipWhiteSpace(str, nullptr);
         char* end;
-        auto value = toFloat(blue + 1, &end);
-        end = (char*)svgUtilSkipWhiteSpace(end, nullptr);
-        if (!end || end[0] != ')' || end[1] != '\0' || value < 0.0f || value > 1.0f) return false;
-        if (a) *a = static_cast<uint8_t>(lrintf(value * 255.0f));
-    } else if (!blue || blue[0] != ')' || blue[1] != '\0') return false;
-
-    r = tr;
-    g = tg;
-    b = tb;
-
+        auto value = toFloat(str, &end);
+        if (end == str || !std::isfinite(value)) return false;
+        if (i == 0 && hsl) {
+            if (!strncasecmp(end, "deg", 3)) end += 3;
+            else if (!strncasecmp(end, "rad", 3)) {
+                value = tvg::rad2deg(value);
+                end += 3;
+            } else if (!strncasecmp(end, "turn", 4)) {
+                value *= 360.0f;
+                end += 4;
+            } else if (!strncasecmp(end, "grad", 4)) {
+                value *= 0.9f;
+                end += 4;
+            }
+            if (!std::isfinite(value)) return false;
+            channels[i] = value;
+        } else {
+            if (i == 0) percent = *end == '%';
+            if (comma && i < 3 && (hsl || percent) != (*end == '%')) return false;
+            if (*end == '%') {
+                value /= 100.0f;
+                ++end;
+            } else if (i < 3) value /= hsl ? 100.0f : 255.0f;
+            channels[i] = tvg::clamp(value, 0.0f, 1.0f);
+        }
+        str = svgUtilSkipWhiteSpace(end, nullptr);
+        if (i >= 2 && *str == ')') break;
+        if (i == 3) return false;
+        if (i == 0) comma = *str == ',';
+        if (comma || i == 2) {
+            if (*str++ != (comma ? ',' : '/')) return false;
+        } else if (str == end) return false;
+    }
+    if (str[1]) return false;
+    if (hsl) _hslToRgb(channels[0], channels[1], channels[2], r, g, b);
+    else {
+        r = remap255(channels[0]);
+        g = remap255(channels[1]);
+        b = remap255(channels[2]);
+    }
+    if (a) *a = remap255(channels[3]);
     return true;
 }
 
@@ -532,40 +537,19 @@ bool svgParseColor(const char* str, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t*
     auto len = strlen(str);
 
     if (str[0] == '#') {
-        return _parseHexColor(str, len, r, g, b);
-    } else if (len >= 10 && !strncasecmp(str, "rgb(", 4) && str[len - 1] == ')') {
-        return _parseColor(str, false, r, g, b, a);
-    } else if (len >= 12 && !strncasecmp(str, "rgba(", 5) && str[len - 1] == ')') {
-        return _parseColor(str, true, r, g, b, a);
+        return _parseHexColor(str, len, r, g, b, a);
+    } else if (!strcasecmp(str, "transparent")) {
+        r = g = b = 0;
+        if (a) *a = 0;
+        return true;
+    } else if (!strncasecmp(str, "rgb(", 4) || !strncasecmp(str, "rgba(", 5)) {
+        return _parseColor(strchr(str, '(') + 1, false, r, g, b, a);
+    } else if (!strncasecmp(str, "hsl(", 4) || !strncasecmp(str, "hsla(", 5)) {
+        return _parseColor(strchr(str, '(') + 1, true, r, g, b, a);
     } else if (ref && len >= 3 && !strncmp(str, "url", 3)) {
         tvg::free(*ref);
         *ref = svgParseUrlId((const char*)(str + 3));
         return true;
-    } else if (len >= 10 && (str[0] == 'h' || str[0] == 'H') && (str[1] == 's' || str[1] == 'S') && (str[2] == 'l' || str[2] == 'L') && str[3] == '(' && str[len - 1] == ')') {
-        tvg::HSL hsl;
-        const char* content = svgUtilSkipWhiteSpace(str + 4, nullptr);
-        const char* hue = nullptr;
-        if (svgParseNumber(&content, &hue, &hsl.h) && hue) {
-            const char* saturation = nullptr;
-            hue = svgUtilSkipWhiteSpace(hue, nullptr);
-            hue = (char*)svgSkipWhiteSpaceAndComma(hue);
-            hue = svgUtilSkipWhiteSpace(hue, nullptr);
-            if (svgParseNumber(&hue, &saturation, &hsl.s) && saturation && *saturation == '%') {
-                const char* brightness = nullptr;
-                hsl.s /= 100.0f;
-                saturation = svgUtilSkipWhiteSpace(saturation + 1, nullptr);
-                saturation = (char*)svgSkipWhiteSpaceAndComma(saturation);
-                saturation = svgUtilSkipWhiteSpace(saturation, nullptr);
-                if (svgParseNumber(&saturation, &brightness, &hsl.l) && brightness && *brightness == '%') {
-                    hsl.l /= 100.0f;
-                    brightness = svgUtilSkipWhiteSpace(brightness + 1, nullptr);
-                    if (brightness && brightness[0] == ')' && brightness[1] == '\0') {
-                        _hslToRgb(hsl.h, tvg::clamp(hsl.s, 0.0f, 1.0f), tvg::clamp(hsl.l, 0.0f, 1.0f), r, g, b);
-                        return true;
-                    }
-                }
-            }
-        }
     } else {
         // Handle named color (binary search) - colors[] must remain sorted
         int low = 0, high = static_cast<int>(sizeof(colors) / sizeof(colors[0])) - 1;
