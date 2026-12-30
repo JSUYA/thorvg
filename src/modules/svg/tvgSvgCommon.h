@@ -816,6 +816,7 @@ struct SvgParserContext
     SvgNode* cssStyle = nullptr;
     SvgNode* currentGraphicsNode = nullptr;
     Inlist<SvgNodeIdPair> cloneNodes;
+    Array<SvgNodeIdPair> textPaths;
     struct StopRef
     {
         SvgStyleGradient* gradient;
