@@ -177,7 +177,9 @@ enum struct SvgStyleFlags
     FontWeight = 0x1000000,
     LetterSpacing = 0x2000000,
     WordSpacing = 0x4000000,
-    ImageRendering = 0x8000000
+    ImageRendering = 0x8000000,
+    StopColor = 0x10000000,
+    StopOpacity = 0x20000000
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -193,23 +195,6 @@ constexpr SvgStyleFlags operator|(SvgStyleFlags a, SvgStyleFlags b)
 constexpr void operator|=(SvgStyleFlags& a, const SvgStyleFlags b)
 {
     a = SvgStyleFlags(int(a) | int(b));
-}
-
-enum struct SvgStopStyleFlags : uint8_t
-{
-    StopDefault = 0x0,
-    StopOpacity = 0x01,
-    StopColor = 0x02
-};
-
-constexpr bool operator&(SvgStopStyleFlags a, SvgStopStyleFlags b)
-{
-    return int(a) & int(b);
-}
-
-constexpr SvgStopStyleFlags operator|(SvgStopStyleFlags a, SvgStopStyleFlags b)
-{
-    return SvgStopStyleFlags(int(a) | int(b));
 }
 
 enum struct SvgGradientFlags : uint16_t
@@ -496,7 +481,7 @@ struct SvgStyleGradient
     };
     Matrix* transform;
     Array<Fill::ColorStop> stops;
-    tvg::RGBA color;
+    tvg::RGBA color, stopColor;
     SvgGradientFlags flags;
     SvgGradientType type;
     FillSpread spread;
@@ -587,9 +572,12 @@ struct SvgStyleProperty
     SvgStyleFlags flags;
     SvgStyleFlags inlineFlags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
+    tvg::RGBA stopColor;
+    uint8_t stopOpacity;
     bool curColorSet;
     bool paintOrder; //true if default (fill, stroke), false otherwise
     bool display;
+    bool stopCurrent;
     bool letterSpacingRelative;
     bool wordSpacingRelative;
     BlendMethod blendMode;
@@ -640,8 +628,6 @@ struct SvgParser
     SvgNode* node;
     SvgStyleGradient* styleGrad;
     Box global;
-    Fill::ColorStop gradStop;
-    SvgStopStyleFlags flags;
     struct
     {
         bool parsedFx;
@@ -680,6 +666,13 @@ struct SvgParserContext
     SvgNode* cssStyle = nullptr;
     SvgNode* currentGraphicsNode = nullptr;
     Inlist<SvgNodeIdPair> cloneNodes;
+    struct StopRef
+    {
+        SvgStyleGradient* gradient;
+        const char* tag;
+        unsigned length;
+    };
+    Array<StopRef> stopRefs;
     uint64_t patternTiles = 0;
     uint64_t patternCount = 0;
     Array<SvgNode*> stack;
