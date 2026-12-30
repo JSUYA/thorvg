@@ -529,6 +529,25 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
     return scene;
 }
 
+static void _applyDash(const SvgDash& dash, Shape* vg)
+{
+    if (dash.array.empty()) return;
+    if (!(dash.pathLength > 0.0f)) {
+        vg->strokeDash(dash.array.data, dash.array.count, dash.offset);
+        return;
+    }
+
+    const PathCommand* cmds;
+    const Point* pts;
+    uint32_t cmdsCnt, ptsCnt;
+    vg->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
+    auto scale = tvg::length(cmds, cmdsCnt, pts, ptsCnt, true) / dash.pathLength;
+    Array<float> array(dash.array.count);
+    for (auto& p : dash.array)
+        array.push(p * scale);
+    vg->strokeDash(array.data, array.count, dash.offset * scale);
+}
+
 static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport)
 {
     auto& paint = style->stroke.paint;
@@ -538,7 +557,7 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
     vg->strokeCap(style->stroke.cap);
     vg->strokeJoin(style->stroke.join);
     vg->strokeMiterlimit(style->stroke.miterlimit);
-    vg->strokeDash(style->stroke.dash.array.data, style->stroke.dash.array.count, style->stroke.dash.offset);
+    _applyDash(style->stroke.dash, vg);
 
     if (paint.none || (paint.gradient && paint.gradient->stops.empty())) {
         vg->strokeWidth(0.0f);
