@@ -147,6 +147,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
     //Opacity
     if (_cascade(to, from, SvgStyleFlags::Opacity)) to->opacity = from->opacity;
     if (_cascade(to, from, SvgStyleFlags::BlendMode)) to->blendMode = from->blendMode;
+    if (_cascade(to, from, SvgStyleFlags::Isolation)) to->isolate = from->isolate;
     if (_cascade(to, from, SvgStyleFlags::ImageRendering)) to->imageRendering = from->imageRendering;
     if (_cascade(to, from, SvgStyleFlags::TextAnchor)) to->textAnchor = from->textAnchor;
     if (_cascade(to, from, SvgStyleFlags::AlignmentBaseline)) to->alignmentBaseline = from->alignmentBaseline;
