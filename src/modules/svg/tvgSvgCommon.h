@@ -444,6 +444,13 @@ struct SvgTextNode
     float textLength;
     bool isPercentage[5];
     bool spacingAndGlyphs;
+
+    struct Position
+    {
+        float values[4];
+        bool isPercentage[4];
+    };
+    Array<Position> positions;  // x, y, dx and dy after the first character
 };
 
 enum struct SvgFilterEffect : uint8_t

@@ -848,19 +848,21 @@ static Fill* _applyGradient(SvgParserContext& ctx, Paint* target, SvgStyleGradie
     return fill;
 }
 
-static void _applyDash(const SvgDash& dash, Shape* vg)
+static void _applyDash(const SvgDash& dash, Shape* vg, float scale = 1.0f)
 {
     if (dash.array.empty()) return;
-    if (!(dash.pathLength > 0.0f)) {
+
+    if (scale == 1.0f && !(dash.pathLength > 0.0f)) {
         vg->strokeDash(dash.array.data, dash.array.count, dash.offset);
         return;
     }
-
-    const PathCommand* cmds;
-    const Point* pts;
-    uint32_t cmdsCnt, ptsCnt;
-    vg->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
-    auto scale = tvg::length(cmds, cmdsCnt, pts, ptsCnt, true) / dash.pathLength;
+    if (dash.pathLength > 0.0f) {
+        const PathCommand* cmds;
+        const Point* pts;
+        uint32_t cmdsCnt, ptsCnt;
+        vg->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
+        scale = tvg::length(cmds, cmdsCnt, pts, ptsCnt, true) / dash.pathLength;
+    }
     Array<float> array(dash.array.count);
     for (auto& p : dash.array)
         array.push(p * scale);
@@ -1384,8 +1386,36 @@ static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
     return paint;
 }
 
+// Text::outline() covers a solid color only, thus use the stroke of the glyph shape which is in the font units.
+static void _applyTextStroke(SvgParserContext& ctx, const SvgStyleProperty* style, const SvgPaint& paint, Text* text, const Box& bbox)
+{
+    if (text->length() == 0) return;
+
+    auto impl = to<TextImpl>(text);
+    auto shape = impl->shape;
+    auto scale = impl->fm.scale;
+    auto& stroke = style->stroke;
+    shape->strokeWidth(stroke.width * scale);
+    shape->strokeCap(stroke.cap);
+    shape->strokeJoin(stroke.join);
+    shape->strokeMiterlimit(stroke.miterlimit);
+    shape->order(style->paintOrder.strokeFirst);
+    _applyDash(stroke.dash, shape, scale);
+
+    if (paint.gradient) {
+        if (auto fill = _applyGradient(ctx, text, paint.gradient, bbox, stroke.opacity)) {
+            shape->strokeFill(fill);
+            return;
+        }
+    }
+    auto& color = paint.curColor ? style->color : paint.color;
+    shape->strokeFill(color.r, color.g, color.b, MULTIPLY(stroke.opacity, color.a));
+}
+
 static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const Box& vBox, const Box& bbox, bool bold)
 {
+    auto outline = _contextPaint(ctx.context, style->stroke.paint);
+    auto stroke = !outline.none && !outline.pattern && style->stroke.width > 0.0f;
     // If fill property is nullptr then do nothing
     auto paint = _contextPaint(ctx.context, style->fill.paint);
     if (paint.none) {
@@ -1393,15 +1423,17 @@ static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text*
     } else if (paint.gradient) {
         // Text::fill() scales the points to the font units, but not those of a duplicate, thus fill the glyph shape without it
         to<ShapeImpl>(to<TextImpl>(text)->shape)->rs.fill = _applyGradient(ctx, text, paint.gradient, paint.gradient->userSpace ? vBox : bbox, style->fill.opacity);
-    } else if (paint.url) {
-        //TODO: Apply the color pointed by url
-        TVGLOG("SVG", "The fill's url not supported.");
-    } else {
+    } else if (!paint.pattern) {
         const auto& color = paint.curColor ? style->color : paint.color;
-        text->fill(color.r, color.g, color.b);
-        if (!bold && style->fontWeight >= SvgFontWeight::Weight600) text->outline(style->fontSize * 0.03f, color.r, color.g, color.b);
-        text->opacity(style->fill.opacity);
+        auto opacity = MULTIPLY(style->fill.opacity, color.a);
+        if (stroke) to<TextImpl>(text)->shape->fill(color.r, color.g, color.b, opacity);
+        else {
+            text->fill(color.r, color.g, color.b);
+            if (!bold && style->fontWeight >= SvgFontWeight::Weight600) text->outline(style->fontSize * 0.03f, color.r, color.g, color.b);
+            text->opacity(opacity);
+        }
     }
+    if (stroke) _applyTextStroke(ctx, style, outline, text, outline.gradient && outline.gradient->userSpace ? vBox : bbox);
     if (style->hidden) text->opacity(0);
 }
 
@@ -1593,6 +1625,14 @@ struct SvgTextLayout
     float last = 0.0f;
     Point pos = {};
 
+    void position(const float* p)
+    {
+        if (p[0] != FLT_MAX || p[1] != FLT_MAX) anchor();
+        if (p[0] != FLT_MAX) pos.x = p[0];
+        if (p[1] != FLT_MAX) pos.y = p[1];
+        pos += Point{p[2], p[3]};
+    }
+
     void anchor()
     {
         if (chunk == runs.count) return;
@@ -1608,13 +1648,11 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         TVGERR("SVG", "Infinite recursive call - stopped after %d calls! Svg file may be incorrectly formatted.", depth);
         return;
     }
-    auto run = node->node.text;
-    _resolvePercentage(&run.x, run.isPercentage, 5, vBox);
+    const auto& run = node->node.text;
+    float pos[] = {run.x, run.y, run.dx, run.dy, run.textLength};
+    _resolvePercentage(pos, run.isPercentage, 5, vBox);
     if ((run.text && *run.text) || !node->child.empty()) {
-        if (run.x != FLT_MAX || run.y != FLT_MAX) layout.anchor();
-        if (run.x != FLT_MAX) layout.pos.x = run.x;
-        if (run.y != FLT_MAX) layout.pos.y = run.y;
-        layout.pos += Point{run.dx, run.dy};
+        layout.position(pos);
     }
     auto style = node->style;
     if (style->baselineShiftBase == SvgFontBase::None) shift += style->baselineShift;
@@ -1622,16 +1660,30 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
 
     auto first = layout.runs.count;
     auto begin = layout.pos.x;
+    // shortcut: keep textLength in one chunk until length adjustment spans anchored chunks.
+    auto count = pos[4] > 0.0f ? 0u : run.positions.count;
+    uint32_t index = 0;
     for (auto word = run.text; word && *word;) {
-        auto space = style->wordSpacing != 0.0f ? strchr(word, ' ') : nullptr;
-        auto next = space ? space + 1 : word + strlen(word);
+        if (index && index <= count) {
+            auto position = run.positions[index - 1];
+            _resolvePercentage(position.values, position.isPercentage, 4, vBox);
+            layout.position(position.values);
+        }
+        char* next;
+        if (index++ < count) {
+            next = word + 1;
+            while ((*next & 0xc0) == 0x80) ++next;
+        } else {
+            auto space = style->wordSpacing != 0.0f ? strchr(word, ' ') : nullptr;
+            next = space ? space + 1 : word + strlen(word);
+        }
         auto end = *next;
         *next = '\0';
         bool bold;
         if (auto text = _buildText(word, {layout.pos.x, layout.pos.y - shift}, node, bold)) {
             float spacing;
             layout.pos.x += _applySpacing(text, style->letterSpacing, layout.last, spacing);
-            layout.gap = style->letterSpacing + (space ? style->wordSpacing : 0.0f);
+            layout.gap = style->letterSpacing + (next[-1] == ' ' ? style->wordSpacing : 0.0f);
             layout.pos.x += layout.gap;
             layout.runs.push({node, text, bold, spacing});
         }
@@ -1642,10 +1694,10 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
         if (child->type == SvgNodeType::Tspan && child->style->display) _layoutText(child, vBox, layout, shift, depth + 1);
     }
 
-    if (run.textLength <= 0.0f || layout.chunk > first || layout.runs.count == first) return;
+    if (pos[4] <= 0.0f || layout.chunk > first || layout.runs.count == first) return;
 
     auto fixed = run.spacingAndGlyphs ? 0.0f : layout.last;
-    auto ratio = std::max(0.0f, (run.textLength - fixed) / (layout.pos.x - layout.gap - begin - fixed));
+    auto ratio = std::max(0.0f, (pos[4] - fixed) / (layout.pos.x - layout.gap - begin - fixed));
     if (!std::isfinite(ratio)) return;
     for (auto p = layout.runs.data + first; p < layout.runs.end(); ++p) {
         auto& m = p->text->transform();
@@ -1656,7 +1708,7 @@ static void _layoutText(const SvgNode* node, const Box& vBox, SvgTextLayout& lay
             p->text->spacing(p->spacing, 1.0f);
         }
     }
-    layout.pos.x = begin + run.textLength + layout.gap;
+    layout.pos.x = begin + pos[4] + layout.gap;
 }
 
 static Paint* _buildTextRuns(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth, SvgTextLayout& layout)
@@ -1671,8 +1723,9 @@ static Paint* _buildTextRuns(SvgParserContext& ctx, const SvgNode* node, const B
     if (layout.current == begin && node->child.empty()) return nullptr;
 
     Paint* paint;
+    auto overlapped = node->style->opacity < 255 && !node->style->stroke.paint.none;
     auto filtered = node->style->filter.count > 0 && !node->style->hidden;
-    if (layout.current == begin + 1 && node->child.empty() && !filtered) {
+    if (layout.current == begin + 1 && node->child.empty() && !overlapped && !filtered) {
         paint = layout.runs[begin].text;
         paint->opacity(MULTIPLY(paint->opacity(), node->style->opacity));
     } else {
@@ -1707,12 +1760,21 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     layout.anchor();
     if (layout.runs.empty()) return nullptr;
 
-    BBox box;
-    box.init();
+    Box bounds = {};
+    for (auto& run : layout.runs) {
+        auto style = run.node->style;
+        auto fill = _contextPaint(ctx.context, style->fill.paint).gradient;
+        auto stroke = _contextPaint(ctx.context, style->stroke.paint).gradient;
+        if ((!fill || fill->userSpace) && (!stroke || stroke->userSpace)) continue;
+        BBox box;
+        box.init();
+        for (auto& item : layout.runs)
+            _geometryBounds(item.text, item.text->transform(), box);
+        bounds = {box.min.x, box.min.y, box.w(), box.h()};
+        break;
+    }
     for (auto& run : layout.runs)
-        _geometryBounds(run.text, run.text->transform(), box);
-    for (auto& run : layout.runs)
-        _applyTextFill(ctx, run.node->style, run.text, vBox, {box.min.x, box.min.y, box.w(), box.h()}, run.bold);
+        _applyTextFill(ctx, run.node->style, run.text, vBox, bounds, run.bold);
 
     return _buildTextRuns(ctx, node, vBox, svgPath, 0, layout);
 }

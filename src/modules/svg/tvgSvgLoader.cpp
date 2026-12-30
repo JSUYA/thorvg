@@ -2278,6 +2278,18 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
     for (unsigned int i = 0; i < sizeof(textTags) / sizeof(textTags[0]); i++) {
         if (textTags[i].sz - 1 == sz && !strncmp(textTags[i].tag, key, sz)) {
             *((float*)(array + textTags[i].offset)) = _toFloat(ctx->parser, value, textTags[i].type, &text->isPercentage[i]);
+            if (i < 4) {
+                auto p = svgUtilSkipWhiteSpace(value, nullptr);
+                for (uint32_t j = 0; *p; ++j) {
+                    p += strcspn(p, " ,\t\r\n");
+                    if (!*p) break;
+                    p = svgUtilSkipWhiteSpace(svgSkipWhiteSpaceAndComma(p), nullptr);
+                    if (!*p || *p == ',') break;
+                    if (j == text->positions.count) text->positions.push({{FLT_MAX, FLT_MAX, 0, 0}, {}});
+                    auto& pos = text->positions[j];
+                    pos.values[i] = _toFloat(ctx->parser, p, textTags[i].type, &pos.isPercentage[i]);
+                }
+            }
             return true;
         }
     }
@@ -3567,6 +3579,7 @@ static void _free(SvgNode* node)
          case SvgNodeType::Tspan:
          case SvgNodeType::Text: {
              tvg::free(node->node.text.text);
+             node->node.text.positions.reset();
              break;
          }
          case SvgNodeType::Filter: {
@@ -3698,6 +3711,7 @@ static void _resetClipText(SvgNode* node)
             style->fill.paint = {};
             style->fill.paint.color = {255, 255, 255, 255};
             style->fill.opacity = style->opacity = 255;
+            style->stroke.width = 0.0f;
             style->mask.node = nullptr;
             style->filter.count = 0;
         }
