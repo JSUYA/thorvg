@@ -197,7 +197,8 @@ enum struct SvgStyleFlags : uint64_t
     ClipRule = 0x100000000ULL,
     Isolation = 0x200000000ULL,
     FloodColor = 0x400000000ULL,
-    FloodOpacity = 0x800000000ULL
+    FloodOpacity = 0x800000000ULL,
+    ColorInterpolationFilters = 0x1000000000ULL
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -431,6 +432,8 @@ enum struct SvgFilterEffect : uint8_t
     DropShadow,
     Offset,
     Flood,
+    Fill,
+    Opacity,
     Blend,
     Merge
 };
@@ -448,6 +451,7 @@ struct SvgGaussianBlurNode
     float stdDevX, stdDevY;
     float dx, dy;
     int32_t input, input2;
+    float rgb[3];
     Box box;
     tvg::RGBA color;
     SvgFilterEffect type;
@@ -464,6 +468,7 @@ struct SvgFilterNode
     {
         char* name;
         int32_t output;
+        bool black;
     };
     Array<Result> results;
     char* href;
@@ -645,6 +650,7 @@ struct SvgStyleProperty
     FillRule clipRule;
     bool display;
     bool floodCurrent;
+    bool filterSRGB;
     bool stopCurrent;
     bool letterSpacingRelative;
     bool wordSpacingRelative;
