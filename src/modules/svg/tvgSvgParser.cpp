@@ -751,6 +751,67 @@ void svgParseTransform(const char* value, Matrix*& transform, const Box* view, f
     *transform = matrix;
 }
 
+bool svgParseFilterFunction(char* args, float emBase, SvgGaussianBlurNode& effect)
+{
+    if (effect.type == SvgFilterEffect::Opacity) {
+        char* end;
+        auto value = toFloat(args, &end);
+        if (end == args) value = 1.0f;
+        else if (*end == '%') {
+            value /= 100.0f;
+            ++end;
+        }
+        if (!(value >= 0.0f) || *svgUtilSkipWhiteSpace(end, nullptr)) return false;
+        effect.opacity = remap255(std::min(value, 1.0f));
+        return true;
+    }
+    float lengths[3] = {};
+    unsigned count = 0;
+    bool color = false;
+    auto shadow = effect.type == SvgFilterEffect::DropShadow;
+    effect.curColor = true;
+    effect.opacity = effect.color.a = 255;
+    for (auto p = (char*)svgUtilSkipWhiteSpace(args, nullptr); *p; p = (char*)svgUtilSkipWhiteSpace(p, nullptr)) {
+        auto token = p;
+        while (*p && !isspace((unsigned char)*p)) {
+            if (*p == '(') {
+                p = strchr(p, ')');
+                if (!p) return false;
+            }
+            ++p;
+        }
+        if (*p) *p++ = 0;
+        char* end;
+        auto value = toFloat(token, &end);
+        if (end == token) {
+            if (!shadow || color) return false;
+            auto& c = effect.color;
+            effect.curColor = !strcasecmp(token, "currentColor");
+            if (!effect.curColor && !svgParseColor(token, c.r, c.g, c.b, &c.a)) return false;
+            if (count && *svgUtilSkipWhiteSpace(p, nullptr)) return false;
+            color = true;
+            continue;
+        }
+        if (count == 3) return false;
+        while (end > token && isalpha((unsigned char)end[-1]))
+            --end;
+        if (*end) {
+            auto scale = svgUnitScale(end, emBase, 0.0f);
+            if (scale <= 0.0f) return false;
+            value *= scale;
+        }
+        if (!std::isfinite(value)) return false;
+        lengths[count++] = value;
+    }
+    if (shadow) {
+        if (count < 2) return false;
+        effect.dx = lengths[0];
+        effect.dy = lengths[1];
+    } else if (count != 1) return false;
+    effect.stdDevX = effect.stdDevY = lengths[shadow ? 2 : 0];
+    return effect.stdDevX >= 0.0f;
+}
+
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y)
 {
     auto str = *content;
