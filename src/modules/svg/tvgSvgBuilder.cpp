@@ -346,33 +346,30 @@ static void _geometryBounds(Paint* paint, const Matrix& m, BBox& box)
         return;
     }
 
-    Paint* geometry;
-    if (paint->type() == Type::Text) {
-        if (static_cast<Text*>(paint)->length() == 0) return;
-        geometry = paint->duplicate();
+    auto shape = Shape::gen();
+    if (paint->type() == Type::Shape) {
+        const PathCommand* cmds;
+        const Point* pts;
+        uint32_t cmdsCnt, ptsCnt;
+        static_cast<Shape*>(paint)->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
+        shape->appendPath(cmds, cmdsCnt, pts, ptsCnt);
+    } else if (paint->type() == Type::Text) {
+        auto text = static_cast<Text*>(paint);
+        TextMetrics tm;
+        if (text->metrics(tm) == Result::Success) shape->appendRect(0.0f, 0.0f, _textAdvance(text), tm.ascent - tm.descent);
     } else {
-        auto shape = Shape::gen();
-        if (paint->type() == Type::Shape) {
-            const PathCommand* cmds;
-            const Point* pts;
-            uint32_t cmdsCnt, ptsCnt;
-            static_cast<Shape*>(paint)->path(&cmds, &cmdsCnt, &pts, &ptsCnt);
-            shape->appendPath(cmds, cmdsCnt, pts, ptsCnt);
-        } else {
-            auto w = 0.0f, h = 0.0f;
-            static_cast<Picture*>(paint)->size(&w, &h);
-            shape->appendRect(0.0f, 0.0f, w, h);
-        }
-        geometry = shape;
+        auto w = 0.0f, h = 0.0f;
+        static_cast<Picture*>(paint)->size(&w, &h);
+        shape->appendRect(0.0f, 0.0f, w, h);
     }
-    geometry->transform(m);
+    shape->transform(m);
 
     float x, y, w, h;
-    if (geometry->bounds(&x, &y, &w, &h) == Result::Success && w < FLT_MAX && h < FLT_MAX) {
+    if (shape->bounds(&x, &y, &w, &h) == Result::Success && w < FLT_MAX && h < FLT_MAX) {
         box.min = tvg::min(box.min, {x, y});
         box.max = tvg::max(box.max, {x + w, y + h});
     }
-    Paint::rel(geometry);
+    Paint::rel(shape);
 }
 
 static Box _localBounds(Paint* content, const SvgNode* node, const Box& vBox, const Matrix& transform)
