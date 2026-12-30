@@ -553,6 +553,17 @@ static void _applyEffect(const SvgFilterSource& source, Scene* scene, const SvgG
     }
 }
 
+// The opacity is ignored by a parent with effects and blends the layers of a drop shadow separately, thus it needs a scene of its own.
+static Scene* _groupOpacity(Paint* paint, uint8_t opacity)
+{
+    auto group = Scene::gen();
+    group->add(paint);
+    group->opacity(opacity);
+    auto scene = Scene::gen();
+    scene->add(group);
+    return scene;
+}
+
 static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region, int depth);
 
 static Scene* _filterInput(SvgFilterSource& source, int32_t index, Box& region, int depth, bool isolate = false)
@@ -675,6 +686,8 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
     if (!results.empty() && results.last().output == SvgFilterInput::Unsupported) return paint;
 
     SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
+    auto opacity = (paint->type() == Type::Text && !node->style->hidden) ? 255 : paint->opacity();
+    if (opacity < 255) paint->opacity(255);
 
     auto& filter = filterNode->node.filter;
     source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
@@ -689,7 +702,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
         scene->add(paint);
     }
     scene->clip(_rectClip(region, transform));
-    return scene;
+    return opacity < 255 ? _groupOpacity(scene, opacity) : scene;
 }
 
 static Paint* _applyEffects(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const string& svgPath, const Matrix& transform)
