@@ -68,6 +68,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
     }
     if (_cascade(to, from, SvgStyleFlags::PaintOrder)) to->paintOrder = from->paintOrder;
     if (_cascade(to, from, SvgStyleFlags::Display)) to->display = from->display;
+    if (_cascade(to, from, SvgStyleFlags::Visibility)) to->hidden = from->hidden;
     //Fill
     if (((from->fill.flags & SvgFillFlags::Paint) && !(keep & SvgStyleFlags::Fill)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Fill)) {

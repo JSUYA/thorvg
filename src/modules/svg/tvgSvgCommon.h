@@ -148,7 +148,7 @@ enum struct SvgGradientType : uint8_t
     Radial
 };
 
-enum struct SvgStyleFlags : uint32_t
+enum struct SvgStyleFlags : uint64_t
 {
     None = 0x0,
     Color = 0x01,
@@ -181,23 +181,24 @@ enum struct SvgStyleFlags : uint32_t
     ImageRendering = 0x8000000,
     StopColor = 0x10000000,
     StopOpacity = 0x20000000,
-    TransformBox = 0x80000000,
-    TransformOrigin = 0x40000000
+    TransformBox = 0x200000000000ULL,
+    TransformOrigin = 0x40000000,
+    Visibility = 0x80000000
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
 {
-    return int(a) & int(b);
+    return uint64_t(a) & uint64_t(b);
 }
 
 constexpr SvgStyleFlags operator|(SvgStyleFlags a, SvgStyleFlags b)
 {
-    return SvgStyleFlags(int(a) | int(b));
+    return SvgStyleFlags(uint64_t(a) | uint64_t(b));
 }
 
 constexpr void operator|=(SvgStyleFlags& a, const SvgStyleFlags b)
 {
-    a = SvgStyleFlags(int(a) | int(b));
+    a = SvgStyleFlags(uint64_t(a) | uint64_t(b));
 }
 
 enum struct SvgGradientFlags : uint16_t
@@ -592,6 +593,7 @@ struct SvgStyleProperty
     uint8_t stopOpacity;
     bool curColorSet;
     bool paintOrder; //true if default (fill, stroke), false otherwise
+    bool hidden;
     bool display;
     bool stopCurrent;
     bool letterSpacingRelative;
