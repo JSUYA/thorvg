@@ -495,6 +495,7 @@ struct SvgStyleGradient
     };
     Matrix* transform;
     Array<Fill::ColorStop> stops;
+    tvg::RGBA color;
     SvgGradientFlags flags;
     SvgGradientType type;
     FillSpread spread;
