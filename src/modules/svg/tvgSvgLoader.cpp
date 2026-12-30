@@ -3778,7 +3778,7 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
             _updateGradient(ctx, p, gradients);
         }
     }
-    if (node->child.empty() || node->type == SvgNodeType::Use) {
+    if (node->child.empty() || node->type == SvgNodeType::Use || node->type == SvgNodeType::Text || node->type == SvgNodeType::Tspan) {
         if (node->style->fill.paint.url) {
             auto newGrad = duplicate(ctx, gradients, node->style->fill.paint.url);
             if (newGrad) {
