@@ -209,8 +209,7 @@ static float _toOffset(const char* str)
     return parsedValue;
 }
 
-
-static int _toOpacity(const char* str)
+static int _toOpacity(const char* str, int fallback = 255)
 {
     char* end = nullptr;
     auto opacity = toFloat(str, &end);
@@ -222,7 +221,7 @@ static int _toOpacity(const char* str)
         }
         if (!*end) return remap255<int>(tvg::clamp(opacity, 0.0f, 1.0f));
     }
-    return 255;
+    return fallback;
 }
 
 static SvgFontWeight _toFontWeight(const char* str)
@@ -469,13 +468,16 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
 //https://www.w3.org/TR/SVGTiny12/painting.html#SpecifyingPaint
 static void _handlePaintAttr(SvgPaint* paint, const char* value)
 {
+    paint->context = SvgContextPaint::None;
+    if (!strcasecmp(value, "context-fill")) paint->context = SvgContextPaint::Fill;
+    else if (!strcasecmp(value, "context-stroke")) paint->context = SvgContextPaint::Stroke;
     if (!strcasecmp(value, "none")) {
         //No paint property
         paint->none = true;
         return;
     }
-    if (!strcasecmp(value, "currentColor")) {
-        paint->curColor = true;
+    if (paint->context != SvgContextPaint::None || !strcasecmp(value, "currentColor")) {
+        paint->curColor = (paint->context == SvgContextPaint::None);
         paint->none = false;
         tvg::free(paint->url);
         paint->url = nullptr;
@@ -959,6 +961,19 @@ static const char* _findImportant(const char* value)
     return strncasecmp(word, "important", 9) || *svgUtilSkipWhiteSpace(word + 9, nullptr) ? nullptr : ptr;
 }
 
+static bool _isPaint(const char* value)
+{
+    if (!strncmp(value, "url", 3)) {
+        auto end = strchr(value, ')');
+        if (!end) return false;
+        value = svgUtilSkipWhiteSpace(end + 1, nullptr);
+        if (!*value) return true;
+    } else if (!strcasecmp(value, "context-fill") || !strcasecmp(value, "context-stroke")) return true;
+
+    uint8_t c;
+    return !strcasecmp(value, "none") || !strcasecmp(value, "currentColor") || svgParseColor(value, c, c, c, nullptr);
+}
+
 static bool _parseStyleAttr(void* data, const char* key, const char* value, bool style)
 {
     if (!key || !value) return false;
@@ -1024,7 +1039,7 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 valid = STR_AS(value, "visible") || STR_AS(value, "auto") || STR_AS(value, "hidden") || STR_AS(value, "scroll") || STR_AS(value, "inherit");
             } else if (styleTags[i].flag == SvgStyleFlags::StopColor || styleTags[i].flag == SvgStyleFlags::FloodColor) {
                 uint8_t c;
-                valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || svgParseColor(value, c, c, c, nullptr);
+                valid = !strcasecmp(value, "currentColor") || !strcasecmp(value, "inherit") || !strcasecmp(value, "initial") || svgParseColor(value, c, c, c, nullptr);
             } else if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
@@ -1036,6 +1051,26 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
                 char* end = nullptr;
                 toFloat(value, &end);
                 valid = end != value || STR_AS(value, "normal");
+            } else if (!strcasecmp(value, "initial")) {
+                valid = true;
+            } else if (styleTags[i].flag == SvgStyleFlags::Fill || styleTags[i].flag == SvgStyleFlags::Stroke) {
+                valid = _isPaint(value);
+            } else if (styleTags[i].flag == SvgStyleFlags::StrokeLineCap) {
+                valid = !strcasecmp(value, "butt") || _toLineCap(value) != StrokeCap::Butt;
+            } else if (styleTags[i].flag == SvgStyleFlags::StrokeLineJoin) {
+                valid = !strcasecmp(value, "miter") || _toLineJoin(value) != StrokeJoin::Miter;
+            } else if (styleTags[i].flag == SvgStyleFlags::FillRule || styleTags[i].flag == SvgStyleFlags::ClipRule) {
+                valid = !strcasecmp(value, "nonzero") || _toFillRule(value) != FillRule::NonZero;
+            } else if (styleTags[i].flag == SvgStyleFlags::TextAnchor) {
+                valid = STR_AS(value, "start") || STR_AS(value, "middle") || STR_AS(value, "end");
+            } else if (styleTags[i].flag & (markerFlags[0] | markerFlags[1] | markerFlags[2])) {
+                valid = STR_AS(value, "none") || !strncmp(value, "url", 3);
+            } else if (styleTags[i].flag & (SvgStyleFlags::Opacity | SvgStyleFlags::FillOpacity | SvgStyleFlags::StrokeOpacity | SvgStyleFlags::StopOpacity | SvgStyleFlags::FloodOpacity)) {
+                valid = _toOpacity(value, -1) >= 0;
+            } else if (styleTags[i].flag & (SvgStyleFlags::StrokeWidth | SvgStyleFlags::StrokeDashOffset)) {
+                char* end = nullptr;
+                auto number = toFloat(value, &end);
+                valid = end != value && (number >= 0.0f || styleTags[i].flag != SvgStyleFlags::StrokeWidth);
             }
             if (!valid) {
                 if (importance) tvg::free(const_cast<char*>(value));
@@ -1601,11 +1636,9 @@ static bool _attrParsePatternNode(void* data, const char* key, const char* value
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.x) || !svgParseNumber(&value, nullptr, &pattern->vbox.y)) return false;
         if (!svgParseNumber(&value, nullptr, &pattern->vbox.w) || !svgParseNumber(&value, nullptr, &pattern->vbox.h)) return false;
         if (pattern->vbox.w >= 0.0f && pattern->vbox.h >= 0.0f) pattern->hasViewBox = true;
-    } else if (STR_AS(key, "transform-origin")) {
-        _handleTransformOriginAttr(ctx, node, value);
     } else if (STR_AS(key, "patternTransform")) {
         svgParseTransform(value, pattern->transform);
-    }
+    } else return _attrParseGNode(data, key, value);
     return true;
 }
 
@@ -2932,6 +2965,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->fill.paint.color = parent->fill.paint.color;
         child->fill.paint.none = parent->fill.paint.none;
         child->fill.paint.curColor = parent->fill.paint.curColor;
+        child->fill.paint.context = parent->fill.paint.context;
         if (parent->fill.paint.url) _copyId(&child->fill.paint.url, parent->fill.paint.url);
     }
     if (!(child->fill.flags & SvgFillFlags::Opacity)) child->fill.opacity = parent->fill.opacity;
@@ -2942,6 +2976,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->stroke.paint.color = parent->stroke.paint.color;
         child->stroke.paint.none = parent->stroke.paint.none;
         child->stroke.paint.curColor = parent->stroke.paint.curColor;
+        child->stroke.paint.context = parent->stroke.paint.context;
         if (parent->stroke.paint.url) _copyId(&child->stroke.paint.url, parent->stroke.paint.url);
     }
     if (!(child->stroke.flags & SvgStrokeFlags::Opacity)) child->stroke.opacity = parent->stroke.opacity;
@@ -3676,7 +3711,8 @@ static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyle
         for (auto& p : node->child) {
             _updateGradient(ctx, p, gradients);
         }
-    } else {
+    }
+    if (node->child.empty() || node->type == SvgNodeType::Use) {
         if (node->style->fill.paint.url) {
             auto newGrad = duplicate(ctx, gradients, node->style->fill.paint.url);
             if (newGrad) {

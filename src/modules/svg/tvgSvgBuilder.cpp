@@ -506,6 +506,12 @@ static Paint* _applyComposition(SvgParserContext& ctx, Paint* paint, const SvgNo
     return scene;
 }
 
+struct SvgPaintContext
+{
+    SvgPaintContext* previous;
+    const SvgStyleProperty* style;
+};
+
 struct SvgFilterSource
 {
     const SvgNode* filter;
@@ -833,7 +839,10 @@ static Scene* _buildMarkers(SvgParserContext& ctx, SvgNode* node, Shape* shape, 
         marker.applying = true;
         ++ctx.markerDepth;
         ++ctx.markerCount;
+        SvgPaintContext context{ctx.context, node->style};
+        ctx.context = &context;
         Paint* item = _sceneBuildHelper(ctx, target, box, svgPath, false, 0);
+        ctx.context = context.previous;
         --ctx.markerDepth;
         marker.applying = false;
         item = _transformClip(item, m * fit);
@@ -1251,7 +1260,10 @@ static Matrix _symbolTransform(const SvgNode* node, Box& vBox)
 
 static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth)
 {
+    SvgPaintContext context{ctx.context, node->style};
+    ctx.context = &context;
     auto scene = _sceneBuildHelper(ctx, node, vBox, svgPath, false, depth + 1);
+    ctx.context = context.previous;
 
     if (node->node.use.symbol) {
         if (node->node.use.symbol->style->overflowHidden) {
@@ -1277,23 +1289,32 @@ static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const 
     return scene;
 }
 
-static void _applyTextFill(SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox, const Box& viewport)
+static SvgPaint _contextPaint(const SvgPaintContext* context, SvgPaint paint)
 {
+    if (paint.context == SvgContextPaint::None) return paint;
+    if (context) return paint.context == SvgContextPaint::Fill ? context->style->fill.paint : context->style->stroke.paint;
+    paint.none = true;
+    return paint;
+}
+
+static void _applyTextFill(SvgParserContext& ctx, SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox)
+{
+    auto paint = _contextPaint(ctx.context, style->fill.paint);
     // If fill property is nullptr then do nothing
-    if (style->fill.paint.none) {
+    if (paint.none) {
         //Do nothing
-    } else if (style->fill.paint.gradient) {
-        auto bBox = style->fill.paint.gradient->userSpace ? vBox : _bounds(text);
-        if (style->fill.paint.gradient->type == SvgGradientType::Linear) {
-            text->fill(_applyLinearGradientProperty(style->fill.paint.gradient, bBox, viewport, style->fill.opacity));
-        } else if (style->fill.paint.gradient->type == SvgGradientType::Radial) {
-            text->fill(_applyRadialGradientProperty(style->fill.paint.gradient, bBox, viewport, style->fill.opacity));
+    } else if (paint.gradient) {
+        auto bBox = paint.gradient->userSpace ? vBox : _bounds(text);
+        if (paint.gradient->type == SvgGradientType::Linear) {
+            text->fill(_applyLinearGradientProperty(paint.gradient, bBox, ctx.parser->global, style->fill.opacity));
+        } else if (paint.gradient->type == SvgGradientType::Radial) {
+            text->fill(_applyRadialGradientProperty(paint.gradient, bBox, ctx.parser->global, style->fill.opacity));
         }
-    } else if (style->fill.paint.url) {
+    } else if (paint.url) {
         //TODO: Apply the color pointed by url
         TVGLOG("SVG", "The fill's url not supported.");
     } else {
-        const auto& color = style->fill.paint.curColor ? style->color : style->fill.paint.color;
+        const auto& color = paint.curColor ? style->color : paint.color;
         text->fill(color.r, color.g, color.b);
         if (style->fontWeight >= SvgFontWeight::Weight600) text->outline(textNode.fontSize * 0.03f, color.r, color.g, color.b);
         text->opacity(style->fill.opacity);
@@ -1505,7 +1526,7 @@ static void _buildTspanScene(SvgParserContext& ctx, const SvgNode* node, Scene* 
                 text->align(child->style->textAnchor, 0.0f);
                 auto spacingScale = _applySpacing(text, child->style->letterSpacing, child->style->wordSpacing);
                 _updatePos(text, textNode, child->style->textAnchor, spacingScale, textPos);
-                _applyTextFill(child->style, text, textNode, vBox, ctx.parser->global);
+                _applyTextFill(ctx, child->style, text, textNode, vBox);
                 if (child->style->hidden) text->opacity(0);
                 scene->add(_applyEffects(ctx, text, child, vBox, svgPath, _nodeTransform(child, vBox)));
             }
@@ -1530,7 +1551,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         if (!text) return nullptr;
         text->align(node->style->textAnchor, 0.0f);
         _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
-        _applyTextFill(node->style, text, *textNode, vBox, ctx.parser->global);
+        _applyTextFill(ctx, node->style, text, *textNode, vBox);
         return _applyEffects(ctx, text, node, vBox, svgPath, _nodeTransform(node, vBox));
     }
 
@@ -1543,7 +1564,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
         text->align(node->style->textAnchor, 0.0f);
         auto spacingScale = _applySpacing(text, node->style->letterSpacing, node->style->wordSpacing);
         _updatePos(text, *textNode, node->style->textAnchor, spacingScale, textPos);
-        _applyTextFill(node->style, text, *textNode, vBox, ctx.parser->global);
+        _applyTextFill(ctx, node->style, text, *textNode, vBox);
         if (node->style->hidden) text->opacity(0);
         scene->add(text);
     }
@@ -1596,6 +1617,10 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
         if (!child->style->display) continue;
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Marker || child->type == SvgNodeType::Pattern) continue;
+        auto fill = child->style->fill.paint;
+        auto stroke = child->style->stroke.paint;
+        child->style->fill.paint = _contextPaint(ctx.context, fill);
+        child->style->stroke.paint = _contextPaint(ctx.context, stroke);
         if (_isGroupType(child->type)) {
             if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, viewBox, svgPath, depth + 1);
             else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, viewBox, svgPath, false, depth + 1);
@@ -1604,6 +1629,8 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
             else if (child->type == SvgNodeType::Text) paint = _textBuildHelper(ctx, child, viewBox, svgPath);
             else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, viewBox, svgPath);
         }
+        child->style->fill.paint = fill;
+        child->style->stroke.paint = stroke;
         if (paint) {
             // The scene omits the composition for the opacity if its only child is a shape or a picture.
             if (node->style->opacity < 255 && child->style->blendMode != BlendMethod::Normal) isolate = true;
