@@ -594,6 +594,7 @@ struct SvgStyleProperty
 struct SvgNode
 {
     SvgNodeType type;
+    bool excluded;
     unsigned elementLength;  // zero for a cloned node
     union {
         const SvgNode* source;
