@@ -255,6 +255,7 @@ const char* xmlNodeTypeToString(TVG_UNUSED SvgNodeType type)
         "Mask",
         "CssStyle",
         "Symbol",
+        "Marker",
         "Viewport",
         "Filter",
         "GaussianBlur",

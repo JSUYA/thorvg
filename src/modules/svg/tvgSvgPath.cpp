@@ -346,8 +346,7 @@ static const char* _nextCommand(const char* path, char* cmd, float* arr, int* co
 /* External Class Implementation                                        */
 /************************************************************************/
 
-
-bool svgPathToShape(const char* svgPath, RenderPath& out)
+bool svgPathToShape(const char* svgPath, RenderPath& out, Array<uint32_t>* arcJoins)
 {
     float numberArray[7];
     int numberCount = 0;
@@ -364,7 +363,13 @@ bool svgPathToShape(const char* svgPath, RenderPath& out)
         path = _nextCommand(path, &cmd, numberArray, &numberCount, &closed);
         if (!path) break;
         closed = false;
+        auto first = out.cmds.count;
         if (!_processCommand(out, cmd, numberArray, numberCount, cur, curCtl, start, isQuadratic, closed)) break;
+        // an arc is split into curves, keep the commands starting inside of it since they aren't vertices of the path
+        if (arcJoins && (cmd == 'a' || cmd == 'A')) {
+            for (auto i = first + 1; i < out.cmds.count; ++i)
+                arcJoins->push(i);
+        }
     }
 
     if (out.cmds.count > lastCmds && out.cmds[lastCmds] != PathCommand::MoveTo) return false;
