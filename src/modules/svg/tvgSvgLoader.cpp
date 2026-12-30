@@ -381,7 +381,6 @@ static constexpr struct
 
 _PARSE_TAG(BlendMethod, blendMode, BlendMode, blendModeTags, BlendMethod::Normal)
 
-
 static size_t _srcFromUrl(const char* url, const char*& src)
 {
     if (strncasecmp(url, "url(", 4)) return 0;
@@ -2023,14 +2022,6 @@ static SvgNode* _createImageNode(SvgParserContext* ctx, SvgNode* parent, const c
 }
 
 
-static char* _unquote(const char* str)
-{
-    auto len = str ? strlen(str) : 0;
-    if (len >= 2 && str[0] == '\'' && str[len - 1] == '\'') return duplicate(str + 1, len - 2);
-    return duplicate(str);
-}
-
-
 static bool _attrParseFontFace(void* data, const char* key, const char* value)
 {
     if (!key || !value) return false;
@@ -2042,8 +2033,12 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
     auto& font = ctx->fonts.last();
 
     if (STR_AS(key, "font-family")) {
-        if (font.name) tvg::free(font.name);
-        font.name = _unquote(value);
+        tvg::free(font.name);
+        font.name = tvg::malloc<char>(strlen(value) + 1);
+        if (!svgParseFontFamily(value, font.name)) {
+            tvg::free(font.name);
+            font.name = nullptr;
+        }
     } else if (STR_AS(key, "src")) {
         const char* src;
         tvg::free(font.src);
