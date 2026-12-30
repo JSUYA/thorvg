@@ -746,7 +746,18 @@ const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size)
     return mimetype;
 }
 
-const char* svgParseFontDataUri(FontFace& font, size_t& size)
+// Strip the white space in place, b64Decode() accepts it only between the groups of four characters
+static size_t _decodeBase64(char* src, char** decoded)
+{
+    auto end = src;
+    for (auto p = src; *p; ++p) {
+        if (!isspace((unsigned char)*p)) *end++ = *p;
+    }
+    *end = '\0';
+    return b64Decode(src, end - src, decoded);
+}
+
+const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size)
 {
     constexpr size_t MAX_SCAN = 40;
     constexpr size_t KEY_LEN = 10;  // "ttf;base64" / "otf;base64"
@@ -759,7 +770,8 @@ const char* svgParseFontDataUri(FontFace& font, size_t& size)
         else continue;
 
         auto shift = i + KEY_LEN + 1;  // skip ","
-        size = b64Decode(font.src + shift, font.srcLen - shift, &font.decoded);
+        if (shift > font.srcLen || font.src[shift - 1] != ',') return nullptr;
+        size = _decodeBase64(font.src + shift, decoded);
         return type;
     }
     return nullptr;

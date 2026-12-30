@@ -654,7 +654,7 @@ struct FontFace
     char* name = nullptr;
     char* src = nullptr;
     size_t srcLen = 0;
-    char* decoded = nullptr;
+    tvg::Loader* loader = nullptr;
 };
 
 enum struct OpenedTagType : uint8_t
