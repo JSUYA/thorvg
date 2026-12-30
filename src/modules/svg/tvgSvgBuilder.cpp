@@ -1431,6 +1431,9 @@ Scene* svgSceneBuild(SvgParserContext& ctx, Box vBox, float w, float h, AspectRa
             Paint::rel(docNode);
             for (auto& p : ctx.images) tvg::free(p);
             ctx.images.clear();
+            for (auto& p : ctx.access)
+                tvg::free(p.name);
+            ctx.access.clear();
             docNode = _sceneBuildHelper(ctx, ctx.doc, vBox, svgPath, false, 0);
         }
     }
