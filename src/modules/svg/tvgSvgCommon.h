@@ -400,6 +400,7 @@ struct SvgMaskNode
 
 struct SvgCssStyleNode
 {
+    uint64_t specificity;
 };
 
 struct SvgTextNode
@@ -584,6 +585,7 @@ struct SvgStyleProperty
     float letterSpacing;
     float wordSpacing;
     SvgStyleFlags flags;
+    SvgStyleFlags inlineFlags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
     bool curColorSet;
     bool paintOrder; //true if default (fill, stroke), false otherwise
@@ -597,6 +599,11 @@ struct SvgStyleProperty
 struct SvgNode
 {
     SvgNodeType type;
+    unsigned elementLength;  // zero for a cloned node
+    union {
+        const SvgNode* source;
+        const char* tag;  // borrowed until the CSS cascade completes
+    };
     SvgNode* parent;
     Array<SvgNode*> child;
     char *id;
@@ -673,13 +680,11 @@ struct SvgParserContext
     SvgNode* cssStyle = nullptr;
     SvgNode* currentGraphicsNode = nullptr;
     Inlist<SvgNodeIdPair> cloneNodes;
-    int cloneCnt = 0;
     uint64_t patternTiles = 0;
     uint64_t patternCount = 0;
     Array<SvgNode*> stack;
     Array<SvgStyleGradient*> gradients;
     Array<SvgStyleGradient*> gradientStack; //For stops
-    Array<SvgNodeIdPair> nodesToStyle;
     Array<char*> images;        //embedded images
     Array<FontFace> fonts;
 

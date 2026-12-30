@@ -25,9 +25,7 @@
 
 #include "tvgSvgCommon.h"
 
-SvgNode* cssFindStyleNode(const SvgNode* style, const char* title, SvgNodeType type);
-SvgNode* cssFindStyleNode(const SvgNode* style, const char* title);
+void cssInsertRule(SvgNode* style, SvgNode* rule);
 void cssUpdateStyle(SvgNode* doc, SvgNode* style);
-void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite = false);
 
 #endif //_TVG_SVG_CSS_STYLE_H_

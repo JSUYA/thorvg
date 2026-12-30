@@ -46,7 +46,7 @@ typedef bool (*xmlAttributeCb)(void* data, const char* key, const char* value);
 bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data);
 bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const void* data);
 bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data);
-const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** tag, char** name, const char** attrs, unsigned* attrsLength);
+const char* xmlParseCSSAttribute(const char* buf, unsigned bufLength, char** selectors, const char** attrs, unsigned* attrsLength);
 const char* xmlFindAttributesTag(const char* buf, unsigned bufLength);
 bool isIgnoreUnsupportedLogElements(const char* tagName);
 const char* xmlNodeTypeToString(SvgNodeType type);

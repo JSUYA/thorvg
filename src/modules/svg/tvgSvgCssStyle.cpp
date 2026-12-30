@@ -21,6 +21,7 @@
  */
 
 #include "tvgSvgUtil.h"
+#include "tvgXmlParser.h"
 #include "tvgSvgCssStyle.h"
 
 /************************************************************************/
@@ -32,16 +33,17 @@ static inline bool _isImportanceApplicable(const SvgStyleFlags& toFlagsImportanc
     return !(toFlagsImportance & flag) && (fromFlagsImportance & flag);
 }
 
-static bool _takesPrecedence(const SvgStyleProperty* from, const SvgStyleProperty* to, SvgStyleFlags flag, bool overwrite)
-{
-    if (overwrite) return !(to->flagsImportance & flag) || (from->flagsImportance & flag);
-    return !(to->flags & flag) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, flag);
-}
-
 static void _markCopied(SvgStyleProperty* to, const SvgStyleProperty* from, SvgStyleFlags flag)
 {
     to->flags |= flag;
     if (from->flagsImportance & flag) to->flagsImportance |= flag;
+}
+
+static bool _cascade(SvgStyleProperty* to, const SvgStyleProperty* from, SvgStyleFlags flag)
+{
+    if (!(from->flags & flag) || ((to->flags & flag) && !_isImportanceApplicable(to->flagsImportance, from->flagsImportance, flag))) return false;
+    _markCopied(to, from, flag);
+    return true;
 }
 
 static void _replaceOrClearUrl(char** to, const char* from)
@@ -51,11 +53,11 @@ static void _replaceOrClearUrl(char** to, const char* from)
     svgUtilReplace(to, from);
 }
 
-static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool overwrite)
+static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
 {
     if (!from) return;
 
-    auto keep = overwrite ? SvgStyleFlags(int(to->flagsImportance) & ~int(from->flagsImportance)) : to->flags;
+    auto keep = to->flags;
 
     //Copy the properties of 'from' only if they were explicitly set (not the default ones).
     if ((from->curColorSet && !(keep & SvgStyleFlags::Color)) ||
@@ -64,23 +66,15 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->curColorSet = true;
         _markCopied(to, from, SvgStyleFlags::Color);
     }
-    if (((from->flags & SvgStyleFlags::PaintOrder) && !(keep & SvgStyleFlags::PaintOrder)) ||
-        _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::PaintOrder)) {
-        to->paintOrder = from->paintOrder;
-        _markCopied(to, from, SvgStyleFlags::PaintOrder);
-    }
-    if (((from->flags & SvgStyleFlags::Display) && !(keep & SvgStyleFlags::Display)) ||
-        _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Display)) {
-        to->display = from->display;
-        _markCopied(to, from, SvgStyleFlags::Display);
-    }
+    if (_cascade(to, from, SvgStyleFlags::PaintOrder)) to->paintOrder = from->paintOrder;
+    if (_cascade(to, from, SvgStyleFlags::Display)) to->display = from->display;
     //Fill
     if (((from->fill.flags & SvgFillFlags::Paint) && !(keep & SvgStyleFlags::Fill)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Fill)) {
         to->fill.paint.color = from->fill.paint.color;
         to->fill.paint.none = from->fill.paint.none;
         to->fill.paint.curColor = from->fill.paint.curColor;
-        if (from->fill.paint.url) svgUtilReplace(&to->fill.paint.url, from->fill.paint.url);
+        _replaceOrClearUrl(&to->fill.paint.url, from->fill.paint.url);
         to->fill.flags |= SvgFillFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Fill);
     }
@@ -102,7 +96,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->stroke.paint.color = from->stroke.paint.color;
         to->stroke.paint.none = from->stroke.paint.none;
         to->stroke.paint.curColor = from->stroke.paint.curColor;
-        if (from->stroke.paint.url) svgUtilReplace(&to->stroke.paint.url, from->stroke.paint.url);
+        _replaceOrClearUrl(&to->stroke.paint.url, from->stroke.paint.url);
         to->stroke.flags |= SvgStrokeFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Stroke);
     }
@@ -140,122 +134,147 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->stroke.flags |= SvgStrokeFlags::Join;
         _markCopied(to, from, SvgStyleFlags::StrokeLineJoin);
     }
-    if ((from->stroke.flags & SvgStrokeFlags::DashOffset) && _takesPrecedence(from, to, SvgStyleFlags::StrokeDashOffset, overwrite)) {
+    if (_cascade(to, from, SvgStyleFlags::StrokeDashOffset)) {
         to->stroke.dash.offset = from->stroke.dash.offset;
         to->stroke.flags |= SvgStrokeFlags::DashOffset;
-        _markCopied(to, from, SvgStyleFlags::StrokeDashOffset);
     }
-    if ((from->stroke.flags & SvgStrokeFlags::Miterlimit) && _takesPrecedence(from, to, SvgStyleFlags::StrokeMiterlimit, overwrite)) {
+    if ((from->stroke.flags & SvgStrokeFlags::Miterlimit) && _cascade(to, from, SvgStyleFlags::StrokeMiterlimit)) {
         to->stroke.miterlimit = from->stroke.miterlimit;
         to->stroke.flags |= SvgStrokeFlags::Miterlimit;
-        _markCopied(to, from, SvgStyleFlags::StrokeMiterlimit);
     }
     //Opacity
-    if (((from->flags & SvgStyleFlags::Opacity) && !(keep & SvgStyleFlags::Opacity)) ||
-        _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Opacity)) {
-        to->opacity = from->opacity;
-        _markCopied(to, from, SvgStyleFlags::Opacity);
-    }
-    if (((from->flags & SvgStyleFlags::BlendMode) && !(keep & SvgStyleFlags::BlendMode)) ||
-        _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::BlendMode)) {
-        to->blendMode = from->blendMode;
-        _markCopied(to, from, SvgStyleFlags::BlendMode);
-    }
-    if (((from->flags & SvgStyleFlags::ImageRendering) && !(keep & SvgStyleFlags::ImageRendering)) ||
-        _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::ImageRendering)) {
-        to->imageRendering = from->imageRendering;
-        _markCopied(to, from, SvgStyleFlags::ImageRendering);
-    }
-    if (((from->flags & SvgStyleFlags::TextAnchor) && !(keep & SvgStyleFlags::TextAnchor)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::TextAnchor)) {
-        to->textAnchor = from->textAnchor;
-        _markCopied(to, from, SvgStyleFlags::TextAnchor);
-    }
-    if (((from->flags & SvgStyleFlags::AlignmentBaseline) && !(keep & SvgStyleFlags::AlignmentBaseline)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::AlignmentBaseline)) {
-        to->alignmentBaseline = from->alignmentBaseline;
-        _markCopied(to, from, SvgStyleFlags::AlignmentBaseline);
-    }
-    if (((from->flags & SvgStyleFlags::DominantBaseline) && !(keep & SvgStyleFlags::DominantBaseline)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::DominantBaseline)) {
-        to->dominantBaseline = from->dominantBaseline;
-        _markCopied(to, from, SvgStyleFlags::DominantBaseline);
-    }
-    if (((from->flags & SvgStyleFlags::FontWeight) && !(keep & SvgStyleFlags::FontWeight)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::FontWeight)) {
-        to->fontWeight = from->fontWeight;
-        _markCopied(to, from, SvgStyleFlags::FontWeight);
-    }
-    if (((from->flags & SvgStyleFlags::LetterSpacing) && !(keep & SvgStyleFlags::LetterSpacing)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::LetterSpacing)) {
+    if (_cascade(to, from, SvgStyleFlags::Opacity)) to->opacity = from->opacity;
+    if (_cascade(to, from, SvgStyleFlags::BlendMode)) to->blendMode = from->blendMode;
+    if (_cascade(to, from, SvgStyleFlags::ImageRendering)) to->imageRendering = from->imageRendering;
+    if (_cascade(to, from, SvgStyleFlags::TextAnchor)) to->textAnchor = from->textAnchor;
+    if (_cascade(to, from, SvgStyleFlags::AlignmentBaseline)) to->alignmentBaseline = from->alignmentBaseline;
+    if (_cascade(to, from, SvgStyleFlags::DominantBaseline)) to->dominantBaseline = from->dominantBaseline;
+    if (_cascade(to, from, SvgStyleFlags::FontWeight)) to->fontWeight = from->fontWeight;
+    if (_cascade(to, from, SvgStyleFlags::LetterSpacing)) {
         to->letterSpacing = from->letterSpacing;
         to->letterSpacingRelative = from->letterSpacingRelative;
-        _markCopied(to, from, SvgStyleFlags::LetterSpacing);
     }
-    if (((from->flags & SvgStyleFlags::WordSpacing) && !(keep & SvgStyleFlags::WordSpacing)) || _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::WordSpacing)) {
+    if (_cascade(to, from, SvgStyleFlags::WordSpacing)) {
         to->wordSpacing = from->wordSpacing;
         to->wordSpacingRelative = from->wordSpacingRelative;
-        _markCopied(to, from, SvgStyleFlags::WordSpacing);
     }
 }
 
+static void _applyRule(SvgNode* to, const SvgNode* from)
+{
+    if (_cascade(to->style, from->style, SvgStyleFlags::Filter)) _replaceOrClearUrl(&to->style->filter.url, from->style->filter.url);
+    //Copy matrix attribute
+    if (from->transform && _cascade(to->style, from->style, SvgStyleFlags::Transform)) {
+        if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
+        *to->transform = *from->transform;
+    }
+    //Copy style attribute
+    _copyStyle(to->style, from->style);
+
+    if (_cascade(to->style, from->style, SvgStyleFlags::ClipPath)) _replaceOrClearUrl(&to->style->clipPath.url, from->style->clipPath.url);
+    if (_cascade(to->style, from->style, SvgStyleFlags::Mask)) _replaceOrClearUrl(&to->style->mask.url, from->style->mask.url);
+}
+
+static bool _hasWord(const char* list, const char* word, size_t n)
+{
+    while (*(list = svgUtilSkipWhiteSpace(list, nullptr))) {
+        if (!strncmp(list, word, n) && (!list[n] || isspace((unsigned char)list[n]))) return true;
+        while (*list && !isspace((unsigned char)*list))
+            ++list;
+    }
+    return false;
+}
+
+static bool _matches(const SvgNode* node, const char* p, const char* end)
+{
+    if (!node->elementLength) node = node->source;
+    if (!node || p == end) return false;
+    auto attrs = xmlFindAttributesTag(node->tag, node->elementLength);
+    while (p < end) {
+        auto prefix = *p;
+        if (prefix == '*') {
+            ++p;
+            continue;
+        }
+        if (prefix == '.' || prefix == '#') ++p;
+        auto start = p;
+        while (p < end && (isalnum((unsigned char)*p) || *p == '-' || *p == '_'))
+            ++p;
+        auto n = size_t(p - start);
+        if (!n) return false;
+        if (prefix == '#') {
+            if (!node->id || strlen(node->id) != n || strncmp(node->id, start, n)) return false;
+        } else if (prefix == '.') {
+            if (!node->style->cssClass || !_hasWord(node->style->cssClass, start, n)) return false;
+        } else if (size_t(attrs - node->tag) != n || strncmp(node->tag, start, n)) return false;
+    }
+    return true;
+}
+
+static bool _matchesSelector(const SvgNode* node, const char* selector)
+{
+    auto end = selector + strlen(selector);
+    auto direct = true;
+    const SvgNode* retry = nullptr;
+    auto retryEnd = end;
+    while (end > selector) {
+        auto p = end;
+        while (p > selector && !isspace((unsigned char)p[-1]) && p[-1] != '>')
+            --p;
+        if (_matches(node, p, end)) {
+            if (p == selector) return true;
+            if (!direct) {
+                retry = node;
+                retryEnd = end;
+            }
+            end = svgUtilUnskipWhiteSpace(p, selector);
+            direct = end > selector && end[-1] == '>';
+            if (direct) end = svgUtilUnskipWhiteSpace(end - 1, selector);
+        } else if (direct) {
+            // a chain of child combinators doesn't match here, try it again from the next ancestor
+            if (!retry) return false;
+            node = retry;
+            end = retryEnd;
+            direct = false;
+        }
+        if (!node->parent || node->parent->type == SvgNodeType::Use) return false;
+        node = node->parent;
+    }
+    return false;
+}
 
 /************************************************************************/
 /* External Class Implementation                                        */
 /************************************************************************/
 
-
-void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite)
+void cssInsertRule(SvgNode* style, SvgNode* rule)
 {
-    if ((from->style->flags & SvgStyleFlags::Filter) && _takesPrecedence(from->style, to->style, SvgStyleFlags::Filter, overwrite)) {
-        _replaceOrClearUrl(&to->style->filter.url, from->style->filter.url);
-        _markCopied(to->style, from->style, SvgStyleFlags::Filter);
+    auto& weight = rule->node.cssStyle.specificity;
+    for (auto p = rule->id; *p; ++p) {
+        if (*p == '#') weight += 1ULL << 40;
+        else if (*p == '.') weight += 1ULL << 20;
+        else if (isalpha((unsigned char)*p) && (p == rule->id || isspace((unsigned char)p[-1]) || p[-1] == '>')) ++weight;
     }
-    //Copy matrix attribute
-    if (from->transform && _takesPrecedence(from->style, to->style, SvgStyleFlags::Transform, overwrite)) {
-        if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
-        *to->transform = *from->transform;
-        _markCopied(to->style, from->style, SvgStyleFlags::Transform);
+    auto& rules = style->child;
+    auto i = rules.count - 1;
+    while (i && rules[i - 1]->node.cssStyle.specificity > weight) {
+        rules[i] = rules[i - 1];
+        --i;
     }
-    //Copy style attribute
-    _copyStyle(to->style, from->style, overwrite);
-
-    if ((from->style->flags & SvgStyleFlags::ClipPath) && _takesPrecedence(from->style, to->style, SvgStyleFlags::ClipPath, overwrite)) {
-        _replaceOrClearUrl(&to->style->clipPath.url, from->style->clipPath.url);
-        _markCopied(to->style, from->style, SvgStyleFlags::ClipPath);
-    }
-    if ((from->style->flags & SvgStyleFlags::Mask) && _takesPrecedence(from->style, to->style, SvgStyleFlags::Mask, overwrite)) {
-        _replaceOrClearUrl(&to->style->mask.url, from->style->mask.url);
-        _markCopied(to->style, from->style, SvgStyleFlags::Mask);
-    }
+    rules[i] = rule;
 }
-
-
-SvgNode* cssFindStyleNode(const SvgNode* style, const char* title, SvgNodeType type)
-{
-    if (!style) return nullptr;
-    for (auto& p : style->child) {
-        if (p->type == type) {
-            if ((!title && !p->id) || (title && p->id && STR_AS(p->id, title))) return p;
-        }
-    }
-    return nullptr;
-}
-
-
-SvgNode* cssFindStyleNode(const SvgNode* style, const char* title)
-{
-    if (!style || !title) return nullptr;
-    for (auto& p : style->child) {
-        if (p->type == SvgNodeType::CssStyle) {
-            if (p->id && STR_AS(p->id, title)) return p;
-        }
-    }
-    return nullptr;
-}
-
 
 void cssUpdateStyle(SvgNode* doc, SvgNode* style)
 {
+    // the rules override the presentation attributes but not the style attribute, the strongest rule is applied first
+    auto flags = doc->style->flags;
+    doc->style->flags = doc->style->inlineFlags;
+    for (auto i = style->child.count; i > 0; --i) {
+        auto rule = style->child[i - 1];
+        if (rule->type == SvgNodeType::CssStyle && _matchesSelector(doc, rule->id)) _applyRule(doc, rule);
+    }
+    doc->style->flags |= flags;
     for (auto& p : doc->child) {
-        if (auto cssNode = cssFindStyleNode(style, nullptr, p->type)) {
-            cssCopyStyleAttr(p, cssNode);
-        }
         cssUpdateStyle(p, style);
     }
 }
