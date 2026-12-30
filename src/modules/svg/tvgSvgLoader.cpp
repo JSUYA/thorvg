@@ -1130,18 +1130,25 @@ static bool _attrParseSymbolNode(void* data, const char* key, const char* value)
     return true;
 }
 
+static char* _idFromHref(const char* href);
+
 static bool _attrParseFilterNode(void* data, const char* key, const char* value)
 {
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
     auto filter = &node->node.filter;
 
-    if (_parseBox(key, value, &filter->box, filter->isPercentage)) return true;
+    if (_parseBox(key, value, &filter->box, filter->isPercentage, filter->hasBox)) return true;
 
-    if (STR_AS(key, "primitiveUnits")) {
-        if (STR_AS(value, "objectBoundingBox")) filter->primitiveUserSpace = false;
+    if (xmlIsHref(ctx, key, filter->href)) {
+        tvg::free(filter->href);
+        filter->href = _idFromHref(value);
+    } else if (STR_AS(key, "primitiveUnits")) {
+        filter->hasPrimitiveUnits = true;
+        filter->primitiveUserSpace = !STR_AS(value, "objectBoundingBox");
     } else if (STR_AS(key, "filterUnits")) {
-        if (STR_AS(value, "userSpaceOnUse")) filter->filterUserSpace = true;
+        filter->hasUnits = true;
+        filter->filterUserSpace = STR_AS(value, "userSpaceOnUse");
     } else return _attrParseGNode(data, key, value);
     return true;
 }
@@ -3311,6 +3318,7 @@ static void _free(SvgNode* node)
              for (auto& result : node->node.filter.results)
                  tvg::free(result.name);
              node->node.filter.results.reset();
+             tvg::free(node->node.filter.href);
              break;
          }
          case SvgNodeType::Pattern: {
@@ -3529,12 +3537,39 @@ static void _updatePattern(SvgNode* node, SvgNode* root, SvgNode* defs)
     }
 }
 
+static SvgNode* _resolveFilter(const char* url, SvgNode* root, SvgNode* defs, unsigned depth = 0)
+{
+    auto node = _resolveUrl(url, SvgNodeType::Filter, root, defs);
+    if (!node || depth >= 64) return nullptr;
+    auto& filter = node->node.filter;
+    if (filter.content) return node;
+    filter.content = node;
+    if (filter.href) {
+        auto ref = _resolveFilter(filter.href, root, defs, depth + 1);
+        if (!ref) {
+            if (!filter.results.empty()) return node;
+            filter.content = nullptr;
+            return nullptr;
+        }
+        auto& src = ref->node.filter;
+        if (filter.results.empty()) filter.content = src.content;
+        if (!filter.hasUnits) filter.filterUserSpace = src.filterUserSpace;
+        if (!filter.hasPrimitiveUnits) filter.primitiveUserSpace = src.primitiveUserSpace;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (filter.hasBox[i]) continue;
+            (&filter.box.x)[i] = (&src.box.x)[i];
+            filter.isPercentage[i] = src.isPercentage[i];
+        }
+    }
+    return node;
+}
+
 static void _updateComposite(SvgNode* node, SvgNode* root, SvgNode* defs)
 {
     auto style = node->style;
     style->clipPath.node = _resolveUrl(style->clipPath.url, SvgNodeType::ClipPath, root, defs);
     style->mask.node = _resolveUrl(style->mask.url, SvgNodeType::Mask, root, defs);
-    style->filter.node = _resolveUrl(style->filter.url, SvgNodeType::Filter, root, defs);
+    style->filter.node = _resolveFilter(style->filter.url, root, defs);
 
     for (auto& child : node->child) {
         _updateComposite(child, root, defs);

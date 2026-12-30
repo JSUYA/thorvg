@@ -589,7 +589,7 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
         return scene;
     }
 
-    auto node = source.filter->child[index - 1];
+    auto node = source.filter->node.filter.content->child[index - 1];
     auto& effect = node->node.gaussianBlur;
     auto userSpace = source.filter->node.filter.primitiveUserSpace;
     Scene* scene = nullptr;
@@ -666,14 +666,16 @@ static Scene* _filterResult(SvgFilterSource& source, int32_t index, Box& region,
 static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* node, const Box& vBox, const Matrix& transform)
 {
     auto filterNode = node->style->filter.node;
-    if (!filterNode || filterNode->node.filter.results.empty() || filterNode->node.filter.results.last().output == SvgFilterInput::Unsupported) return paint;
+    if (!filterNode) return paint;
+    auto& results = filterNode->node.filter.content->node.filter.results;
+    if (!results.empty() && results.last().output == SvgFilterInput::Unsupported) return paint;
 
     SvgFilterSource source = {filterNode, paint, transform, _localBounds(paint, node, vBox, transform), vBox, {}, 0};
 
     auto& filter = filterNode->node.filter;
     source.region = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, source.bbox);
     auto region = source.region;
-    auto scene = _filterResult(source, filter.results.last().output, region, 0);
+    auto scene = results.empty() ? nullptr : _filterResult(source, results.last().output, region, 0);
     if (!scene) {
         paint->visible(false);
         return paint;

@@ -465,6 +465,10 @@ struct SvgFilterNode
         int32_t output;
     };
     Array<Result> results;
+    char* href;
+    SvgNode* content;
+    bool hasBox[4];
+    bool hasUnits, hasPrimitiveUnits;
     Box box;
     bool isPercentage[4];
     bool filterUserSpace;
