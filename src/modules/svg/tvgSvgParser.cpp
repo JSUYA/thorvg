@@ -318,23 +318,6 @@ static bool _parseColor(const char* str, bool hsl, uint8_t& r, uint8_t& g, uint8
     return true;
 }
 
-static char* _parseNumbersArray(char* str, float* points, int* ptCount, int len)
-{
-    int count = 0;
-
-    str = (char*)svgUtilSkipWhiteSpace(str, nullptr);
-    while ((count < len) && (isdigit(*str) || *str == '-' || *str == '+' || *str == '.')) {
-        char* end = nullptr;
-        points[count++] = toFloat(str, &end);
-        str = end;
-        str = (char*)svgSkipWhiteSpaceAndComma(str);
-        // Eat the rest of space
-        str = (char*)svgUtilSkipWhiteSpace(str, nullptr);
-    }
-    *ptCount = count;
-    return str;
-}
-
 enum class MatrixState
 {
     Unknown,
@@ -343,8 +326,64 @@ enum class MatrixState
     Rotate,
     Scale,
     SkewX,
-    SkewY
+    SkewY,
+    TranslateX,  // this and the following functions are allowed in CSS only
+    TranslateY,
+    ScaleX,
+    ScaleY,
+    Skew
 };
+
+static bool _transformUnit(const char* str, char*& end, MatrixState state, int idx, const Box& view, float emBase, float& value)
+{
+    auto translate = state == MatrixState::Translate || state == MatrixState::TranslateX || state == MatrixState::TranslateY;
+    auto scale = state == MatrixState::Scale || state == MatrixState::ScaleX || state == MatrixState::ScaleY;
+
+    if (*end == '%') {
+        if (translate) value *= (idx == 1 || state == MatrixState::TranslateY) ? view.h : view.w;
+        else if (!scale) return false;
+        value *= 0.01f;
+        ++end;
+        return true;
+    }
+
+    auto unit = end;
+    while (isalpha((unsigned char)*end))
+        ++end;
+    while (unit > str && isalpha((unsigned char)unit[-1]))
+        --unit;
+    if (unit == end) return true;
+    if (scale || state == MatrixState::Matrix) return false;
+
+    auto len = end - unit;
+    auto ratio = 0.0f;
+    if (translate) ratio = svgUnitScale(unit, emBase, 0.0f, end);
+    else if (len == 3 && !strncasecmp(unit, "deg", 3)) ratio = 1.0f;
+    else if (len == 3 && !strncasecmp(unit, "rad", 3)) ratio = tvg::rad2deg(1.0f);
+    else if (len == 4 && !strncasecmp(unit, "grad", 4)) ratio = 0.9f;
+    else if (len == 4 && !strncasecmp(unit, "turn", 4)) ratio = 360.0f;
+    value *= ratio;
+    return ratio > 0.0f;
+}
+
+static char* _parseNumbersArray(char* str, float* points, int* ptCount, int len, MatrixState state, const Box* view, float emBase)
+{
+    int count = 0;
+
+    str = (char*)svgUtilSkipWhiteSpace(str, nullptr);
+    while ((count < len) && (isdigit(*str) || *str == '-' || *str == '+' || *str == '.')) {
+        char* end = nullptr;
+        points[count] = toFloat(str, &end);
+        if (view && !_transformUnit(str, end, state, count, *view, emBase, points[count])) break;
+        ++count;
+        str = end;
+        str = (char*)svgSkipWhiteSpaceAndComma(str);
+        // Eat the rest of space
+        str = (char*)svgUtilSkipWhiteSpace(str, nullptr);
+    }
+    *ptCount = count;
+    return str;
+}
 
 #define MATRIX_DEF(Name, Value) \
     {                           \
@@ -356,12 +395,18 @@ static constexpr struct
     int sz;
     MatrixState state;
 } matrixTags[] = {
+    // compared by prefix: the longer names must come first
     MATRIX_DEF(matrix, MatrixState::Matrix),
+    MATRIX_DEF(translateX, MatrixState::TranslateX),
+    MATRIX_DEF(translateY, MatrixState::TranslateY),
     MATRIX_DEF(translate, MatrixState::Translate),
     MATRIX_DEF(rotate, MatrixState::Rotate),
+    MATRIX_DEF(scaleX, MatrixState::ScaleX),
+    MATRIX_DEF(scaleY, MatrixState::ScaleY),
     MATRIX_DEF(scale, MatrixState::Scale),
     MATRIX_DEF(skewX, MatrixState::SkewX),
-    MATRIX_DEF(skewY, MatrixState::SkewY)};
+    MATRIX_DEF(skewY, MatrixState::SkewY),
+    MATRIX_DEF(skew, MatrixState::Skew)};
 
 enum class imageMimeTypeEncoding
 {
@@ -603,17 +648,19 @@ bool svgParseColor(const char* str, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t*
 }
 
 // https://www.w3.org/TR/SVG/coords.html#TransformAttribute
-void svgParseTransform(const char* value, Matrix*& out)
+void svgParseTransform(const char* value, Matrix*& transform, const Box* view, float emBase)
 {
     const int POINT_CNT = 8;
 
-    if (!out) out = tvg::malloc<Matrix>(sizeof(Matrix));
-    tvg::identity(out);
+    auto matrix = tvg::identity();
+    auto out = &matrix;
 
     float points[POINT_CNT];
     int ptCount = 0;
     auto str = (char*)value;
     auto end = str + strlen(str);
+
+    if (view && !strcasecmp(value, "none")) str = end;
 
     while (str < end) {
         auto state = MatrixState::Unknown;
@@ -623,23 +670,23 @@ void svgParseTransform(const char* value, Matrix*& out)
             continue;
         }
         for (unsigned int i = 0; i < sizeof(matrixTags) / sizeof(matrixTags[0]); i++) {
-            if (!strncmp(matrixTags[i].tag, str, matrixTags[i].sz - 1)) {
+            if (!(view ? strncasecmp : strncmp)(matrixTags[i].tag, str, matrixTags[i].sz - 1)) {
                 state = matrixTags[i].state;
                 str += (matrixTags[i].sz - 1);
                 break;
             }
         }
-        if (state == MatrixState::Unknown) goto error;
+        if (state == MatrixState::Unknown || (!view && state >= MatrixState::TranslateX)) return;
 
         str = (char*)svgUtilSkipWhiteSpace(str, end);
-        if (*str != '(') goto error;
+        if (*str != '(') return;
         ++str;
-        str = _parseNumbersArray(str, points, &ptCount, POINT_CNT);
-        if (*str != ')') goto error;
+        str = _parseNumbersArray(str, points, &ptCount, POINT_CNT, state, view, emBase);
+        if (*str != ')') return;
         ++str;
 
         if (state == MatrixState::Matrix) {
-            if (ptCount != 6) goto error;
+            if (ptCount != 6) return;
             Matrix tmp = {points[0], points[2], points[4], points[1], points[3], points[5], 0, 0, 1};
             *out *= tmp;
         } else if (state == MatrixState::Translate) {
@@ -649,7 +696,7 @@ void svgParseTransform(const char* value, Matrix*& out)
             } else if (ptCount == 2) {
                 Matrix tmp = {1, 0, points[0], 0, 1, points[1], 0, 0, 1};
                 *out *= tmp;
-            } else goto error;
+            } else return;
         } else if (state == MatrixState::Rotate) {
             // Transform to signed.
             points[0] = fmodf(points[0], 360.0f);
@@ -667,31 +714,41 @@ void svgParseTransform(const char* value, Matrix*& out)
                 tmp = {1, 0, -points[1], 0, 1, -points[2], 0, 0, 1};
                 *out *= tmp;
             } else {
-                goto error;
+                return;
             }
         } else if (state == MatrixState::Scale) {
-            if (ptCount < 1 || ptCount > 2) goto error;
+            if (ptCount < 1 || ptCount > 2) return;
             auto sx = points[0];
             auto sy = sx;
             if (ptCount == 2) sy = points[1];
             Matrix tmp = {sx, 0, 0, 0, sy, 0, 0, 0, 1};
             *out *= tmp;
         } else if (state == MatrixState::SkewX) {
-            if (ptCount != 1) goto error;
+            if (ptCount != 1) return;
             auto deg = tanf(deg2rad(points[0]));
             Matrix tmp = {1, deg, 0, 0, 1, 0, 0, 0, 1};
             *out *= tmp;
         } else if (state == MatrixState::SkewY) {
-            if (ptCount != 1) goto error;
+            if (ptCount != 1) return;
             auto deg = tanf(deg2rad(points[0]));
             Matrix tmp = {1, 0, 0, deg, 1, 0, 0, 0, 1};
             *out *= tmp;
+        } else if (state == MatrixState::Skew) {
+            if (ptCount < 1 || ptCount > 2) return;
+            Matrix tmp = {1, tanf(deg2rad(points[0])), 0, ptCount == 2 ? tanf(deg2rad(points[1])) : 0.0f, 1, 0, 0, 0, 1};
+            *out *= tmp;
+        } else {
+            if (ptCount != 1) return;
+            auto tmp = tvg::identity();
+            if (state == MatrixState::TranslateX) tmp.e13 = points[0];
+            else if (state == MatrixState::TranslateY) tmp.e23 = points[0];
+            else if (state == MatrixState::ScaleX) tmp.e11 = points[0];
+            else tmp.e22 = points[0];
+            *out *= tmp;
         }
     }
-    return;
-error:
-    tvg::free(out);
-    out = nullptr;
+    if (!transform) transform = tvg::malloc<Matrix>(sizeof(Matrix));
+    *transform = matrix;
 }
 
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y)
