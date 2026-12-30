@@ -754,20 +754,12 @@ void svgParseTransform(const char* value, Matrix*& transform, const Box* view, f
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y)
 {
     auto str = *content;
-    char* end = nullptr;
-    float deviation[2] = {0, 0};
-    int n = 0;
-
-    while (*str && n < 2) {
-        str = svgSkipWhiteSpaceAndComma(str);
-        auto parsedValue = toFloat(str, &end);
-        if (parsedValue < 0.0f) break;
-        deviation[n++] = parsedValue;
-        str = end;
-    }
-
-    *x = deviation[0];
-    *y = n == 1 ? deviation[0] : deviation[1];
+    float dx, dy;
+    if (!svgParseNumber(&str, nullptr, &dx) || dx < 0.0f || !std::isfinite(dx)) return;
+    dy = dx;
+    if (*str && (!svgParseNumber(&str, nullptr, &dy) || dy < 0.0f || !std::isfinite(dy) || *str)) return;
+    *x = dx;
+    *y = dy;
 }
 
 const char* svgParseFontFamily(const char* p, char* dst)
