@@ -733,7 +733,7 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
         //TODO: protect against recursive svg image loading
         //Temporarily disable embedded svg:
         const char *dot = strrchr(href, '.');
-        auto svg = dot && STR_AS(dot, ".svg");
+        auto svg = dot && !strncasecmp(dot, ".svg", 4);
         string imagePath = href;
         auto url = !strncasecmp(href, "https://", 8) || !strncasecmp(href, "http://", 7);
         if (!url && strncmp(href, "/", 1)) {
