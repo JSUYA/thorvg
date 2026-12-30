@@ -513,19 +513,16 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
 
     auto& filter = filterNode->node.filter;
     auto scene = Scene::gen();
-    auto bbox = _bounds(paint);
+    auto bbox = _localBounds(paint, node, vBox, transform);
     auto clipBox = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, bbox);
     auto primitiveUserSpace = filter.primitiveUserSpace;
-    auto sx = paint->transform().e11;
-    auto sy = paint->transform().e22;
 
     auto child = filterNode->child.data;
     for (uint32_t i = 0; i < filterNode->child.count; ++i, ++child) {
         if ((*child)->type == SvgNodeType::GaussianBlur) {
             auto& gauss = (*child)->node.gaussianBlur;
 
-            auto direction = gauss.stdDevX > 0.0f ? (gauss.stdDevY > 0.0f ? 0 : 1) : (gauss.stdDevY > 0.0f ? 2 : -1);
-            if (direction == -1) continue;
+            if (gauss.stdDevX <= 0.0f && gauss.stdDevY <= 0.0f) continue;
 
             auto stdDevX = gauss.stdDevX;
             auto stdDevY = gauss.stdDevY;
@@ -547,14 +544,20 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
                 stdDevX *= bbox.w;
                 stdDevY *= bbox.h;
             }
-            scene->add(SceneEffect::GaussianBlur, (double)(1.25f * (direction == 2 ? stdDevY * sy : stdDevX * sx)), direction, gauss.edgeModeWrap, 55);
+            auto sigmaX = 1.25f * hypotf(transform.e11 * stdDevX, transform.e12 * stdDevY);
+            auto sigmaY = 1.25f * hypotf(transform.e21 * stdDevX, transform.e22 * stdDevY);
+            if (tvg::equal(sigmaX, sigmaY)) {
+                scene->add(SceneEffect::GaussianBlur, double(sigmaX), 0, gauss.edgeModeWrap, 55);
+            } else {
+                if (!tvg::zero(sigmaX)) scene->add(SceneEffect::GaussianBlur, double(sigmaX), 1, gauss.edgeModeWrap, 55);
+                if (!tvg::zero(sigmaY)) scene->add(SceneEffect::GaussianBlur, double(sigmaY), 2, gauss.edgeModeWrap, 55);
+            }
         }
     }
 
     scene->add(paint);
 
-    scene->clip(_rectClip(clipBox, filter.filterUserSpace ? transform : tvg::identity()));
-
+    scene->clip(_rectClip(clipBox, transform));
     return scene;
 }
 
