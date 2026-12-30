@@ -493,6 +493,7 @@ struct SvgStyleGradient
     };
     Matrix* transform;
     Array<Fill::ColorStop> stops;
+    tvg::RGBA color;
     SvgGradientFlags flags;
     SvgGradientType type;
     FillSpread spread;
@@ -631,6 +632,7 @@ struct SvgParser
     SvgStyleGradient* styleGrad;
     Box global;
     Fill::ColorStop gradStop;
+    uint8_t stopAlpha;
     SvgStopStyleFlags flags;
     struct
     {
