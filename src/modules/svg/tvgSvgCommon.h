@@ -147,7 +147,7 @@ enum struct SvgGradientType : uint8_t
     Radial
 };
 
-enum struct SvgStyleFlags
+enum struct SvgStyleFlags : uint32_t
 {
     None = 0x0,
     Color = 0x01,
@@ -179,7 +179,9 @@ enum struct SvgStyleFlags
     WordSpacing = 0x4000000,
     ImageRendering = 0x8000000,
     StopColor = 0x10000000,
-    StopOpacity = 0x20000000
+    StopOpacity = 0x20000000,
+    TransformBox = 0x80000000,
+    TransformOrigin = 0x40000000
 };
 
 constexpr bool operator&(SvgStyleFlags a, SvgStyleFlags b)
@@ -569,6 +571,8 @@ struct SvgStyleProperty
     SvgFontWeight fontWeight;
     float letterSpacing;
     float wordSpacing;
+    Point origin, originRatio;
+    bool fillBox;
     SvgStyleFlags flags;
     SvgStyleFlags inlineFlags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
@@ -630,6 +634,7 @@ struct SvgParser
     Box global;
     struct
     {
+        Point origin;
         bool parsedFx;
         bool parsedFy;
     } gradient;

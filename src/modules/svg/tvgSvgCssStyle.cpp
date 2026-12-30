@@ -168,6 +168,11 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from)
 static void _applyRule(SvgNode* to, const SvgNode* from)
 {
     if (_cascade(to->style, from->style, SvgStyleFlags::Filter)) _replaceOrClearUrl(&to->style->filter.url, from->style->filter.url);
+    if (_cascade(to->style, from->style, SvgStyleFlags::TransformBox)) to->style->fillBox = from->style->fillBox;
+    if (_cascade(to->style, from->style, SvgStyleFlags::TransformOrigin)) {
+        to->style->origin = from->style->origin;
+        to->style->originRatio = from->style->originRatio;
+    }
     //Copy matrix attribute
     if (from->transform && _cascade(to->style, from->style, SvgStyleFlags::Transform)) {
         if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
