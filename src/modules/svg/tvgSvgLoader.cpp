@@ -2822,7 +2822,7 @@ static int _svgLoaderParserXmlTagName(const char* content, char* tagName, unsign
     int sz = itr - content;
     while ((sz > 0) && (isspace(content[sz - 1]))) sz--;
     if ((unsigned int)sz >= tagNameSize) sz = tagNameSize - 1;
-    strncpy(tagName, content, sz);
+    memcpy(tagName, content, sz);
     tagName[sz] = '\0';
     return sz;
 }
@@ -2863,11 +2863,6 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
     auto sz = _svgLoaderParserXmlTagName(content, tagName, sizeof(tagName));
     if (sz < 0 || (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a"))) return;
 
-    if (ctx->gradientStack.count > 0 && !ctx->gradientStack.last()) {
-        ctx->gradientStack.pop();
-        return;
-    }
-
     for (unsigned int i = 0; i < sizeof(groupTags) / sizeof(groupTags[0]); i++) {
         if (STR_AS(tagName, groupTags[i].tag)) {
             if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Viewport) {
@@ -2884,14 +2879,14 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
             }
             if (STR_AS(tagName, "style")) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
-            break;
+            return;
         }
     }
 
     for (unsigned int i = 0; i < sizeof(gradientTags) / sizeof(gradientTags[0]); i++) {
         if (STR_AS(tagName, gradientTags[i].tag)) {
             ctx->gradientStack.pop();
-            break;
+            return;
         }
     }
 
@@ -2905,9 +2900,10 @@ static void _svgLoaderParserXmlClose(SvgParserContext* ctx, const char* content,
             ctx->currentGraphicsNode = nullptr;
             if (!strncmp(tagName, "text", 4)) ctx->openedTag = OpenedTagType::Other;
             ctx->stack.pop();
-            break;
+            return;
         }
     }
+    if (!ctx->stack.empty() && ctx->stack.last() == ctx->def && ctx->openedTag != OpenedTagType::Text) ctx->stack.pop();
 }
 
 // The size of the root is not known until its content is measured, 1x1 is a placeholder.
@@ -2979,15 +2975,11 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
     //Find out the tag name starting from content till sz length
     sz = attrs - content;
     while ((sz > 0) && (isspace((unsigned char)content[sz - 1]))) sz--;
+    if ((unsigned)sz >= sizeof(tagName) && !empty) ctx->gradientStack.push(nullptr);
     if ((unsigned)sz >= sizeof(tagName)) return;
-    strncpy(tagName, content, sz);
+    memcpy(tagName, content, sz);
     tagName[sz] = '\0';
     attrsLength = length - sz;
-
-    if (ctx->gradientStack.count > 0 && !ctx->gradientStack.last()) {
-        if (!empty) ctx->gradientStack.push(nullptr);
-        return;
-    }
 
     if (STR_AS(tagName, "stop")) {
         if (ctx->gradientStack.empty()) {
@@ -3008,7 +3000,11 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
 
     if (ctx->openedTag == OpenedTagType::Text && STR_AS(tagName, "a")) return;
     // The header pass already parsed and pushed the outermost SVG.
-    if (content == ctx->doc->tag) return;
+    if (content == ctx->doc->tag) {
+        ctx->stack.clear();
+        ctx->stack.push(ctx->doc);
+        return;
+    }
 
     if ((method = _findGroupFactory(tagName))) {
         //Group
@@ -3087,6 +3083,11 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
     } else {
         if (!ctx->stack.empty() && ctx->stack.last()->type == SvgNodeType::Filter && !strncmp(tagName, "fe", 2)) {
             _checkFilterPrimitive(ctx->stack.last(), tagName, attrs, attrsLength);
+        }
+        if (!empty) {
+            if (STR_AS(tagName, "title") || STR_AS(tagName, "desc") || STR_AS(tagName, "metadata")) ctx->gradientStack.push(nullptr);
+            else if (ctx->openedTag != OpenedTagType::Text) ctx->stack.push(_createDefsNode(ctx, nullptr, nullptr, 0, nullptr));
+            else if (!STR_AS(tagName, "textPath")) ctx->gradientStack.push(nullptr);
         }
         if (!isIgnoreUnsupportedLogElements(tagName)) TVGLOG("SVG", "Unsupported elements used [Elements: %s]", tagName);
     }
@@ -3256,6 +3257,13 @@ static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsi
 {
     SvgParserContext* ctx = (SvgParserContext*)data;
 
+    // A null entry marks an ignored element, skip everything until its end tag.
+    if (!ctx->gradientStack.empty() && !ctx->gradientStack.last()) {
+        if (type == XMLType::Open) ctx->gradientStack.push(nullptr);
+        else if (type == XMLType::Close) ctx->gradientStack.pop();
+        return true;
+    }
+
     switch (type) {
         case XMLType::Open: {
             _svgLoaderParserXmlOpen(ctx, content, length, false);
@@ -3416,7 +3424,7 @@ static bool _svgLoaderParserForValidCheckXmlOpen(SvgParserContext* ctx, const ch
     sz = attrs - content;
     while ((sz > 0) && (isspace((unsigned char)content[sz - 1]))) sz--;
     if ((unsigned)sz >= sizeof(tagName)) return false;
-    strncpy(tagName, content, sz);
+    memcpy(tagName, content, sz);
     tagName[sz] = '\0';
     attrsLength = length - sz;
 
