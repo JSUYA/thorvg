@@ -428,10 +428,7 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
     const auto end = buf + bufLength;
     if (buf == end) return true;
 
-    auto kmem = tvg::malloc<char>(end - buf + 1);
-    auto vmem = tvg::malloc<char>(end - buf + 1);
-    auto key = kmem;
-    auto val = vmem;
+    auto mem = tvg::malloc<char>(end - buf + 1);
 
     do {
         auto sep = (const char*)memchr(buf, ':', end - buf);
@@ -449,30 +446,16 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
             } else break;
         }
 
-        key[0] = '\0';
-        val[0] = '\0';
-
-        if (sep < end && next >= end) {
-            memcpy(key, buf, sep - buf);
-            key[sep - buf] = '\0';
-
-            memcpy(val, sep + 1, end - sep - 1);
-            val[end - sep - 1] = '\0';
-        } else if (sep < end && sep < next) {
-            memcpy(key, buf, sep - buf);
-            key[sep - buf] = '\0';
-
-            memcpy(val, sep + 1, next - sep - 1);
-            val[next - sep - 1] = '\0';
-        } else if (next < end) {
-            memcpy(key, buf, next - buf);
-            key[next - buf] = '\0';
-        }
-        if (key[0]) {
-            key = const_cast<char*>(svgUtilSkipWhiteSpace(key, key + strlen(key)));
-            key[svgUtilUnskipWhiteSpace(key + strlen(key) , key) - key] = '\0';
-            val = const_cast<char*>(svgUtilSkipWhiteSpace(val, val + strlen(val)));
-            val[svgUtilUnskipWhiteSpace(val + strlen(val) , val) - val] = '\0';
+        auto keyEnd = std::min(sep, next);
+        if (keyEnd > buf && keyEnd < end) {
+            // The colon and the extra byte hold the two string terminators.
+            memcpy(mem, buf, next - buf);
+            auto split = mem + (keyEnd - buf);
+            auto finish = mem + (next - buf);
+            auto key = svgUtilSkipWhiteSpace(mem, split);
+            auto val = svgUtilSkipWhiteSpace(split < finish ? split + 1 : finish, finish);
+            mem[svgUtilUnskipWhiteSpace(split, key) - mem] = '\0';
+            mem[svgUtilUnskipWhiteSpace(finish, val) - mem] = '\0';
 
             if (!func((void*)data, key, val)) {
                 if (!_unsupported(key, val)) {
@@ -484,8 +467,7 @@ bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb fu
         buf = next + 1;
     } while (true);
 
-    tvg::free(kmem);
-    tvg::free(vmem);
+    tvg::free(mem);
 
     return true;
 }

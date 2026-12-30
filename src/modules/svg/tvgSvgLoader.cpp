@@ -375,19 +375,25 @@ static constexpr struct
 _PARSE_TAG(BlendMethod, blendMode, BlendMode, blendModeTags, BlendMethod::Normal)
 
 
-static size_t _srcFromUrl(const char* url, const char*& src)
+static char* _srcFromUrl(const char* url, size_t& len)
 {
-    if (strncasecmp(url, "url(", 4)) return 0;
-    auto close = strchr(url + 4, ')');
-    if (!close) return 0;
+    if (strncasecmp(url, "url(", 4)) return nullptr;
+    auto src = url + 4 + strspn(url + 4, " \t\r\n'\"");
+    auto end = strchr(src, ')');
+    if (!end) return nullptr;
+    end = svgUtilUnskipWhiteSpace(end, src);
+    if (src == end) return nullptr;
+    if (end[-1] == '\'' || end[-1] == '"') --end;
 
-    constexpr auto trim = " \t\r\n'\"";
-    src = url + 4 + strspn(url + 4, trim);
-    while (close > src && strchr(trim, close[-1]))
-        --close;
-    return close - src;
+    // Wrapped base64 may contain whitespace inside a quartet.
+    auto data = duplicate(src, end - src);
+    len = strcspn(data, " \t\r\n\f\v");
+    for (auto ptr = data + len; *ptr; ++ptr) {
+        if (!isspace((unsigned char)*ptr)) data[len++] = *ptr;
+    }
+    data[len] = '\0';
+    return data;
 }
-
 
 #define LENGTH_DEF(Name, Value)     \
     {                               \
@@ -1612,10 +1618,9 @@ static bool _attrParseFontFace(void* data, const char* key, const char* value)
         if (font.name) tvg::free(font.name);
         font.name = _unquote(value);
     } else if (STR_AS(key, "src")) {
-        const char* src;
         tvg::free(font.src);
-        font.srcLen = _srcFromUrl(value, src);
-        font.src = font.srcLen ? duplicate(src, font.srcLen) : nullptr;
+        font.srcLen = 0;
+        font.src = _srcFromUrl(value, font.srcLen);
     }
 
     return true;

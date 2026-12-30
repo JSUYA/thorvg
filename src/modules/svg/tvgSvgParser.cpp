@@ -746,33 +746,16 @@ const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size)
     return mimetype;
 }
 
-// Strip the white space in place, b64Decode() accepts it only between the groups of four characters
-static size_t _decodeBase64(char* src, char** decoded)
+const char* svgParseFontDataUri(FontFace& font, char** decoded, size_t& size)
 {
-    auto end = src;
-    for (auto p = src; *p; ++p) {
-        if (!isspace((unsigned char)*p)) *end++ = *p;
-    }
-    *end = '\0';
-    return b64Decode(src, end - src, decoded);
-}
+    if (!font.src) return nullptr;
+    constexpr auto len = sizeof("ttf;base64") - 1;
+    auto comma = strchr(font.src, ',');
+    if (!comma || size_t(comma - font.src) < len) return nullptr;
 
-const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size)
-{
-    constexpr size_t MAX_SCAN = 40;
-    constexpr size_t KEY_LEN = 10;  // "ttf;base64" / "otf;base64"
-    auto limit = (font.srcLen < MAX_SCAN) ? font.srcLen : MAX_SCAN;
-
-    for (size_t i = 0; i + KEY_LEN <= limit; ++i) {
-        const char* type;
-        if (!memcmp(font.src + i, "ttf;base64", KEY_LEN)) type = "ttf";
-        else if (!memcmp(font.src + i, "otf;base64", KEY_LEN)) type = "otf";
-        else continue;
-
-        auto shift = i + KEY_LEN + 1;  // skip ","
-        if (shift > font.srcLen || font.src[shift - 1] != ',') return nullptr;
-        size = _decodeBase64(font.src + shift, decoded);
-        return type;
-    }
-    return nullptr;
+    auto format = comma - len;
+    if (memcmp(format, "ttf;base64", len) && memcmp(format, "otf;base64", len)) return nullptr;
+    auto data = comma + 1;
+    size = b64Decode(data, font.srcLen - (data - font.src), decoded);
+    return *format == 't' ? "ttf" : "otf";
 }
