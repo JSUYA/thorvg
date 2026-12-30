@@ -34,7 +34,7 @@ bool svgParseColor(const char* str, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t*
 void svgParseTransform(const char* value, Matrix*& out);
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y);
 const char* svgParseFontFamily(const char* p, char* dst);
-const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size);
+const char* svgParseImageDataUri(char* href, char** decoded, size_t& size);
 const char* svgParseFontDataUri(const FontFace& font, char** decoded, size_t& size);
 
 #endif  //_TVG_SVG_PARSER_H_
