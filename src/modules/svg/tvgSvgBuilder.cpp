@@ -1734,7 +1734,10 @@ static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* n
     auto accessible = ctx.accessible;
     ctx.accessible = false;
     ctx.patternTiles = tiles;
+    auto context = ctx.context;
+    ctx.context = nullptr;
     Paint* base = _sceneBuildHelper(ctx, pat.content, vBox, svgPath, true, 0);
+    ctx.context = context;
     ctx.patternTiles = enclosing;
     ctx.accessible = accessible;
     auto tilesScene = Scene::gen();
