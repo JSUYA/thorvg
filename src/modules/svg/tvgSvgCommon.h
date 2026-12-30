@@ -658,8 +658,16 @@ enum struct OpenedTagType : uint8_t
     Text
 };
 
+struct XmlNamespace
+{
+    const char* prefix;
+    unsigned length, depth;
+    bool svg, xlink;
+};
+
 struct SvgParserContext
 {
+    Array<XmlNamespace> namespaces;
     SvgParser* parser = nullptr;
     SvgNode* doc = nullptr;
     SvgNode* def = nullptr; //also used to store nested graphic nodes

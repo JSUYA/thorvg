@@ -43,8 +43,9 @@ enum class XMLType
 typedef bool (*xmlCb)(void* data, XMLType type, const char* content, unsigned int length);
 typedef bool (*xmlAttributeCb)(void* data, const char* key, const char* value);
 
+bool xmlIsHref(const SvgParserContext* ctx, const char* key, const char* href);
 bool xmlParseAttributes(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data);
-bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, const void* data);
+bool xmlParse(const char* buf, unsigned bufLength, bool strip, xmlCb func, SvgParserContext* ctx);
 char* xmlRemoveCSSComments(const char* buf, unsigned bufLength);
 const char* xmlFindCSS(const char* p, const char* end, const char* delims);
 bool xmlParseW3CAttribute(const char* buf, unsigned bufLength, xmlAttributeCb func, const void* data);

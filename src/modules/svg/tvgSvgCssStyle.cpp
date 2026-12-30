@@ -199,7 +199,6 @@ static bool _matches(const SvgNode* node, const char* p, const char* end)
 {
     if (!node->elementLength) node = node->source;
     if (!node || p == end) return false;
-    auto attrs = xmlFindAttributesTag(node->tag, node->elementLength);
     while (p < end) {
         auto prefix = *p;
         if (prefix == '*') {
@@ -239,12 +238,13 @@ static bool _matches(const SvgNode* node, const char* p, const char* end)
                 p = svgUtilSkipWhiteSpace(p, end);
             }
             if (p == end || *p++ != ']') return false;
+            auto attrs = xmlFindAttributesTag(node->tag, node->elementLength);
             xmlParseAttributes(attrs, node->tag + node->elementLength - attrs, [](void* data, const char* key, const char* value) {
                     auto a = static_cast<Attribute*>(data);
                     if (_equals(key, a->key, a->n)) a->found = !a->value || _equals(value, a->value, a->len);
                     return true; }, &attr);
             if (!attr.found) return false;
-        } else if (size_t(attrs - node->tag) != n || strncmp(node->tag, start, n)) return false;
+        } else if (node->elementLength < n || strncmp(node->tag, start, n) || (node->elementLength > n && !isspace((unsigned char)node->tag[n]))) return false;
     }
     return true;
 }
