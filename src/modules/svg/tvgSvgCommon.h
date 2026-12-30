@@ -81,6 +81,7 @@ enum struct SvgNodeType : uint16_t
     Mask,
     CssStyle,
     Symbol,
+    Viewport,
     Filter,
     GaussianBlur,
     Pattern,
@@ -316,7 +317,8 @@ struct SvgDefsNode
 
 struct SvgSymbolNode
 {
-    float w, h;
+    float x, y, w, h;
+    float parentW, parentH;
     float vx, vy, vw, vh;
     AspectRatioAlign align;
     AspectRatioMeetOrSlice meetOrSlice;
