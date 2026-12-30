@@ -57,6 +57,13 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
 
     auto keep = overwrite ? SvgStyleFlags(int(to->flagsImportance) & ~int(from->flagsImportance)) : to->flags;
 
+    // Explicit inherit participates in the cascade before parent values are known.
+    auto replace = int(from->flags) & (~int(keep) | int(from->flagsImportance));
+    auto inherit = SvgStyleFlags(int(from->inherit) & replace);
+    to->inherit = SvgStyleFlags(int(to->inherit) & ~replace) | inherit;
+    to->flags |= inherit;
+    to->flagsImportance |= SvgStyleFlags(int(from->flagsImportance) & int(inherit));
+
     //Copy the properties of 'from' only if they were explicitly set (not the default ones).
     if ((from->curColorSet && !(keep & SvgStyleFlags::Color)) ||
         _isImportanceApplicable(to->flagsImportance, from->flagsImportance, SvgStyleFlags::Color)) {
@@ -80,7 +87,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->fill.paint.color = from->fill.paint.color;
         to->fill.paint.none = from->fill.paint.none;
         to->fill.paint.curColor = from->fill.paint.curColor;
-        if (from->fill.paint.url) svgUtilReplace(&to->fill.paint.url, from->fill.paint.url);
+        _replaceOrClearUrl(&to->fill.paint.url, from->fill.paint.url);
         to->fill.flags |= SvgFillFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Fill);
     }
@@ -102,7 +109,7 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
         to->stroke.paint.color = from->stroke.paint.color;
         to->stroke.paint.none = from->stroke.paint.none;
         to->stroke.paint.curColor = from->stroke.paint.curColor;
-        if (from->stroke.paint.url) svgUtilReplace(&to->stroke.paint.url, from->stroke.paint.url);
+        _replaceOrClearUrl(&to->stroke.paint.url, from->stroke.paint.url);
         to->stroke.flags |= SvgStrokeFlags::Paint;
         _markCopied(to, from, SvgStyleFlags::Stroke);
     }

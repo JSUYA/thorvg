@@ -199,7 +199,8 @@ enum struct SvgStopStyleFlags : uint8_t
 {
     StopDefault = 0x0,
     StopOpacity = 0x01,
-    StopColor = 0x02
+    StopColor = 0x02,
+    Color = 0x04
 };
 
 constexpr bool operator&(SvgStopStyleFlags a, SvgStopStyleFlags b)
@@ -493,7 +494,6 @@ struct SvgStyleGradient
     };
     Matrix* transform;
     Array<Fill::ColorStop> stops;
-    tvg::RGBA color;
     SvgGradientFlags flags;
     SvgGradientType type;
     FillSpread spread;
@@ -582,8 +582,11 @@ struct SvgStyleProperty
     float letterSpacing;
     float wordSpacing;
     SvgStyleFlags flags;
+    SvgStyleFlags inherit;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
     bool curColorSet;
+    bool inlineColor;
+    bool importantColor;
     bool paintOrder; //true if default (fill, stroke), false otherwise
     bool display;
     bool letterSpacingRelative;
@@ -595,6 +598,7 @@ struct SvgStyleProperty
 struct SvgNode
 {
     SvgNodeType type;
+    uint32_t colorOrder;
     SvgNode* parent;
     Array<SvgNode*> child;
     char *id;
@@ -626,14 +630,25 @@ struct SvgNode
     ~SvgNode();
 };
 
+struct SvgGradientColor
+{
+    char* cssClass;
+    tvg::RGBA value;
+    bool specified;
+    bool inlineStyle;
+    bool important;
+};
+
 struct SvgParser
 {
     SvgNode* node;
     SvgStyleGradient* styleGrad;
     Box global;
     Fill::ColorStop gradStop;
-    uint8_t stopAlpha;
-    SvgStopStyleFlags flags;
+    tvg::RGBA stopColor;
+    SvgGradientColor color;
+    bool currentColor;
+    SvgStopStyleFlags flags, important;
     struct
     {
         bool parsedFx;
@@ -677,6 +692,15 @@ struct SvgParserContext
     Array<SvgStyleGradient*> gradients;
     Array<SvgStyleGradient*> gradientStack; //For stops
     Array<SvgNodeIdPair> nodesToStyle;
+    struct StopColor
+    {
+        SvgStyleGradient* gradient;
+        uint32_t index;
+        SvgGradientColor color;
+    };
+    SvgGradientColor gradientColor = {};
+    Array<StopColor> colors;
+    Array<SvgNode*> colorParents;
     Array<char*> images;        //embedded images
     Array<FontFace> fonts;
 

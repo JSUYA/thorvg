@@ -293,7 +293,7 @@ static bool _parseColor(const char* str, bool hsl, uint8_t& r, uint8_t& g, uint8
         str = svgUtilSkipWhiteSpace(str, nullptr);
         char* end;
         auto value = toFloat(str, &end);
-        if (end == str || !std::isfinite(value)) return false;
+        if (end == str || !isdigit((unsigned char)end[-1]) || !std::isfinite(value)) return false;
         if (i == 0 && hsl) {
             if (!strncasecmp(end, "deg", 3)) end += 3;
             else if (!strncasecmp(end, "rad", 3)) {

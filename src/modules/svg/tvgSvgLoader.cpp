@@ -403,6 +403,50 @@ static size_t _srcFromUrl(const char* url, char*& src)
     }
 
 
+static char* _importantValue(const char* value);
+
+static bool _inlineStyle(const char* value, xmlAttributeCb parse, void* data)
+{
+    auto len = strlen(value);
+    auto layer = value;
+    while ((layer = strchr(layer, '-')) && strncasecmp(layer, "-layer", 6)) ++layer;
+    if (!layer) return xmlParseW3CAttribute(value, len, parse, data);
+
+    // A winning revert-layer drops all inline declarations of that property,
+    // leaving the presentation attribute or stylesheet in effect.
+    struct Cascade
+    {
+        xmlAttributeCb parse;
+        void* data;
+        uint8_t revert, important;
+
+        uint8_t property(const char* key)
+        {
+            if (STR_AS(key, "color")) return 1;
+            if (STR_AS(key, "stop-color")) return 2;
+            if (STR_AS(key, "fill")) return 4;
+            if (STR_AS(key, "stroke")) return 8;
+            return 0;
+        }
+    } css{parse, data, 0, 0};
+    xmlParseW3CAttribute(value, len, [](void* data, const char* key, const char* value) {
+        auto& css = *static_cast<Cascade*>(data);
+        auto flag = css.property(key);
+        auto important = _importantValue(value);
+        if (important) css.important |= flag;
+        else if (css.important & flag) return true;
+        if (!strcasecmp(important ? important : value, "revert-layer")) css.revert |= flag;
+        else css.revert &= ~flag;
+        tvg::free(important);
+        return true;
+    }, &css);
+    return xmlParseW3CAttribute(value, len, [](void* data, const char* key, const char* value) {
+        auto& css = *static_cast<Cascade*>(data);
+        if (!(css.revert & css.property(key))) css.parse(css.data, key, value);
+        return true;
+    }, &css);
+}
+
 static bool _attrParseSvgNode(void* data, const char* key, const char* value)
 {
     SvgParserContext* ctx = (SvgParserContext*)data;
@@ -448,7 +492,7 @@ static bool _attrParseSvgNode(void* data, const char* key, const char* value)
     } else if (STR_AS(key, "preserveAspectRatio")) {
         _parseAspectRatio(&value, &doc->align, &doc->meetOrSlice);
     } else if (STR_AS(key, "style")) {
-        return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+        return _inlineStyle(value, _parseStyleAttr, ctx);
 #ifdef THORVG_LOG_ENABLED
     } else if ((STR_AS(key, "x") || STR_AS(key, "y")) && fabsf(toFloat(value, nullptr)) > FLOAT_EPSILON) {
         TVGLOG("SVG", "Unsupported attributes used [Elements type: Svg][Attribute: %s][Value: %s]", key, value);
@@ -475,14 +519,16 @@ static void _handlePaintAttr(SvgPaint* paint, const char* value)
         paint->url = nullptr;
         return;
     }
-    paint->color.a = 255;
-    if (svgParseColor(value, paint->color.r, paint->color.g, paint->color.b, &paint->color.a, &paint->url)) {
+    RGBA color = {0, 0, 0, 255};
+    if (svgParseColor(value, color.r, color.g, color.b, &color.a, &paint->url)) {
+        paint->color = color;
         paint->none = false;
         paint->curColor = false;
         if (paint->url && !strncmp(value, "url", 3)) {
             auto fallback = svgUtilSkipWhiteSpace(strchr(value, ')') + 1, nullptr);
-            paint->curColor = !strcasecmp(fallback, "currentColor");
-            if (!paint->curColor && !svgParseColor(fallback, paint->color.r, paint->color.g, paint->color.b, &paint->color.a)) paint->color.a = 0;
+            if (!*fallback) paint->color.a = 0;
+            else if (!strcasecmp(fallback, "currentColor")) paint->curColor = true;
+            else if (!svgParseColor(fallback, paint->color.r, paint->color.g, paint->color.b, &paint->color.a)) paint->color.a = 0;
         } else {
             tvg::free(paint->url);
             paint->url = nullptr;
@@ -490,11 +536,17 @@ static void _handlePaintAttr(SvgPaint* paint, const char* value)
     }
 }
 
+static bool _resetPaint(const char* value)
+{
+    return !strcasecmp(value, "unset") || !strcasecmp(value, "revert");
+}
+
 static void _handleColorAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto style = node->style;
-    style->color.a = 255;
-    if (svgParseColor(value, style->color.r, style->color.g, style->color.b, &style->color.a)) {
+    RGBA color = {0, 0, 0, 255};
+    if (!strcasecmp(value, "initial") || svgParseColor(value, color.r, color.g, color.b, &color.a)) {
+        style->color = color;
         style->curColorSet = true;
     }
 }
@@ -503,14 +555,14 @@ static void _handleFillAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, con
 {
     auto style = node->style;
     style->fill.flags = (style->fill.flags | SvgFillFlags::Paint);
-    _handlePaintAttr(&style->fill.paint, value);
+    _handlePaintAttr(&style->fill.paint, !strcasecmp(value, "initial") ? "black" : value);
 }
 
 static void _handleStrokeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     auto style = node->style;
     style->stroke.flags = (style->stroke.flags | SvgStrokeFlags::Paint);
-    _handlePaintAttr(&style->stroke.paint, value);
+    _handlePaintAttr(&style->stroke.paint, !strcasecmp(value, "initial") ? "none" : value);
 }
 
 static void _handleStrokeOpacityAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -807,6 +859,13 @@ static SvgXmlSpace _toXmlSpace(const char* str)
 }
 
 
+static char* _importantValue(const char* value)
+{
+    auto mark = strchr(value, '!');
+    if (!mark || strcasecmp(svgUtilSkipWhiteSpace(mark + 1, nullptr), "important")) return nullptr;
+    return duplicate(value, svgUtilUnskipWhiteSpace(mark, value) - value);
+}
+
 static bool _parseStyleAttr(void* data, const char* key, const char* value, bool style)
 {
     if (!key || !value) return false;
@@ -826,50 +885,48 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     int sz = strlen(key);
     for (unsigned int i = 0; i < sizeof(styleTags) / sizeof(styleTags[0]); i++) {
         if (styleTags[i].sz - 1 == sz && !strncmp(styleTags[i].tag, key, sz)) {
-            bool importance = false;
-            auto ptr = strstr(value, "!important");
-            if (!ptr && style) {
-                auto upper = strstr(value, "!IMPORTANT");
-                if (upper && !*svgUtilSkipWhiteSpace(upper + 10, nullptr)) ptr = upper;
-            }
-            if (ptr) {
-                size_t size = ptr - value;
-                while (size > 0 && isspace(value[size - 1])) {
-                    size--;
-                }
-                value = duplicate(value, size);
-                importance = true;
-            }
+            auto importance = _importantValue(value);
+            if (importance) value = importance;
             auto valid = true;
-            if (styleTags[i].flag == SvgStyleFlags::FontWeight) {
+            auto flag = styleTags[i].flag;
+            auto inherit = (*value == 'i' || *value == 'I') && !strcasecmp(value, "inherit") && flag != SvgStyleFlags::FontWeight && flag != SvgStyleFlags::Display;
+            if (flag == SvgStyleFlags::Color || flag == SvgStyleFlags::Fill || flag == SvgStyleFlags::Stroke) {
+                inherit |= _resetPaint(value) || (flag == SvgStyleFlags::Color && !strcasecmp(value, "currentColor"));
+            }
+            if (flag == SvgStyleFlags::FontWeight) {
                 valid = _toFontWeight(value) != SvgFontWeight::Invalid;
             } else if (styleTags[i].flag == SvgStyleFlags::DominantBaseline) {
                 // svg 1.1 keyword set only (https://www.w3.org/TR/SVG11/text.html#DominantBaselineProperty):
                 // browsers drop the css-level text-top/text-bottom (https://www.w3.org/TR/css-inline-3/#dominant-baseline-property)
                 if (STR_AS(value, "text-top") || STR_AS(value, "text-bottom")) valid = false;
                 else valid = _toBaseline(value) != SvgBaseline::Auto || STR_AS(value, "auto");
-            } else if (styleTags[i].flag == SvgStyleFlags::ImageRendering) {
-                valid = !STR_AS(value, "inherit");  //keep the inherited value
             } else if (styleTags[i].flag == SvgStyleFlags::LetterSpacing || styleTags[i].flag == SvgStyleFlags::WordSpacing) {
                 char* end = nullptr;
                 toFloat(value, &end);
                 valid = end != value || STR_AS(value, "normal");
             }
-            if (!valid) {
-                if (importance) tvg::free(const_cast<char*>(value));
+            if (!valid && !inherit) {
+                tvg::free(importance);
                 return true;
             }
-            if (style) {
-                if (importance || !(node->style->flagsImportance & styleTags[i].flag)) {
-                    styleTags[i].tagHandler(ctx, node, value);
-                    node->style->flags = (node->style->flags | styleTags[i].flag);
+            if (style ? importance || !(node->style->flagsImportance & flag) : !(node->style->flags & flag)) {
+                if (flag == SvgStyleFlags::Color && style) {
+                    if (node->parent && node->parent->type == SvgNodeType::CssStyle) node->colorOrder = ++node->parent->colorOrder;
+                    else {
+                        node->style->inlineColor = true;
+                        node->style->importantColor = importance != nullptr;
+                    }
                 }
-            } else if (!(node->style->flags & styleTags[i].flag)) {
-                styleTags[i].tagHandler(ctx, node, value);
+                if (inherit) node->style->inherit |= flag;
+                else {
+                    node->style->inherit = SvgStyleFlags(int(node->style->inherit) & ~int(flag));
+                    styleTags[i].tagHandler(ctx, node, value);
+                }
+                if (style) node->style->flags |= flag;
             }
             if (importance) {
                 node->style->flagsImportance |= styleTags[i].flag;
-                tvg::free(const_cast<char*>(value));
+                tvg::free(importance);
             }
             return true;
         }
@@ -893,7 +950,7 @@ static bool _attrParseGNode(void* data, const char* key, const char* value)
     auto ctx = (SvgParserContext*)data;
     auto node = ctx->parser->node;
 
-    if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
@@ -913,7 +970,7 @@ static bool _attrParseClipPathNode(void* data, const char* key, const char* valu
     auto clip = &node->node.clip;
 
     if (STR_AS(key, "style")) {
-        return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+        return _inlineStyle(value, _parseStyleAttr, ctx);
     } else if (STR_AS(key, "id")) {
         _copyId(&node->id, value);
     } else if (STR_AS(key, "class")) {
@@ -957,7 +1014,7 @@ static bool _attrParseMaskNode(void* data, const char* key, const char* value)
 
     if (_parseBox(key, value, &mask->box, mask->isPercentage)) return true;
 
-    if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
     else if (STR_AS(key, "maskUnits")) { if (STR_AS(value, "userSpaceOnUse")) mask->userSpace = true; }
@@ -1044,6 +1101,27 @@ static bool _attrParseGaussianBlurNode(void* data, const char* key, const char* 
 }
 
 
+static void _defaultStyle(SvgStyleProperty* style)
+{
+    //Set the default values other than 0/false: https://www.w3.org/TR/SVGTiny12/painting.html#SpecifyingPaint
+    style->opacity = 255;
+    style->color.a = 255;
+    style->fill.opacity = 255;
+    style->fill.paint.color.a = 255;
+    style->fill.fillRule = FillRule::NonZero;
+    style->stroke.paint.none = true;
+    style->stroke.paint.color.a = 255;
+    style->stroke.opacity = 255;
+    style->stroke.width = 1;
+    style->stroke.cap = StrokeCap::Butt;
+    style->stroke.join = StrokeJoin::Miter;
+    style->stroke.miterlimit = 4.0f;
+    style->stroke.scale = 1.0;
+    style->paintOrder = _toPaintOrder("fill stroke");
+    style->display = true;
+    style->fontWeight = SvgFontWeight::Normal;
+}
+
 static SvgNode* _createNode(SvgNode* parent, SvgNodeType type)
 {
     SvgNode* node = tvg::calloc<SvgNode>(1, sizeof(SvgNode));
@@ -1051,23 +1129,7 @@ static SvgNode* _createNode(SvgNode* parent, SvgNodeType type)
     //Default fill property
     node->style = tvg::calloc<SvgStyleProperty>(1, sizeof(SvgStyleProperty));
 
-    //Set the default values other than 0/false: https://www.w3.org/TR/SVGTiny12/painting.html#SpecifyingPaint
-    node->style->opacity = 255;
-    node->style->color.a = 255;
-    node->style->fill.opacity = 255;
-    node->style->fill.paint.color.a = 255;
-    node->style->fill.fillRule = FillRule::NonZero;
-    node->style->stroke.paint.none = true;
-    node->style->stroke.paint.color.a = 255;
-    node->style->stroke.opacity = 255;
-    node->style->stroke.width = 1;
-    node->style->stroke.cap = StrokeCap::Butt;
-    node->style->stroke.join = StrokeJoin::Miter;
-    node->style->stroke.miterlimit = 4.0f;
-    node->style->stroke.scale = 1.0;
-    node->style->paintOrder = _toPaintOrder("fill stroke");
-    node->style->display = true;
-    node->style->fontWeight = SvgFontWeight::Normal;
+    _defaultStyle(node->style);
     node->parent = parent;
     node->type = type;
     node->xmlSpace = SvgXmlSpace::None;
@@ -1244,7 +1306,7 @@ static bool _attrParsePathNode(void* data, const char* key, const char* value)
     auto path = &node->node.path;
 
     if (STR_AS(key, "d")) _copyId(&path->path, value);  // Temporary: need to copy
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
@@ -1296,7 +1358,7 @@ static bool _attrParseCircleNode(void* data, const char* key, const char* value)
         }
     }
 
-    if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
@@ -1350,7 +1412,7 @@ static bool _attrParseEllipseNode(void* data, const char* key, const char* value
 
     if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else return _parseStyleAttr(ctx, key, value, false);
     return true;
@@ -1394,7 +1456,7 @@ static bool _attrParsePolygonNode(void* data, const char* key, const char* value
     else polygon = &node->node.polyline;
 
     if (STR_AS(key, "points")) return _attrParsePolygonPoints(value, polygon);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
@@ -1467,7 +1529,7 @@ static bool _attrParseRectNode(void* data, const char* key, const char* value)
 
     if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
-    else if (STR_AS(key, "style")) ret = xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) ret = _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else ret = _parseStyleAttr(ctx, key, value, false);
 
@@ -1520,7 +1582,7 @@ static bool _attrParseLineNode(void* data, const char* key, const char* value)
 
     if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else return _parseStyleAttr(ctx, key, value, false);
 
@@ -1584,7 +1646,7 @@ static bool _attrParseImageNode(void* data, const char* key, const char* value)
         image->href = _idFromHref(value);
     } else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else return _parseStyleAttr(ctx, key, value, false);
 
@@ -1822,7 +1884,7 @@ static bool _attrParseTextNode(void* data, const char* key, const char* value)
 
     if (STR_AS(key, "font-size")) text->fontSize = _toFontSize(ctx->parser, value);
     else if (STR_AS(key, "font-family")) svgUtilReplace(&text->fontFamily, value);
-    else if (STR_AS(key, "style")) return xmlParseW3CAttribute(value, strlen(value), _parseStyleAttr, ctx);
+    else if (STR_AS(key, "style")) return _inlineStyle(value, _parseStyleAttr, ctx);
     else if (STR_AS(key, "filter")) _handleFilterAttr(ctx, node, value);
     else if (STR_AS(key, "id")) _copyId(&node->id, value);
     else if (STR_AS(key, "class")) _handleCssClassAttr(ctx, node, value);
@@ -2124,6 +2186,120 @@ static constexpr struct
 };
 
 
+static void _setStopColor(Fill::ColorStop& stop, RGBA color)
+{
+    stop.r = color.r;
+    stop.g = color.g;
+    stop.b = color.b;
+    stop.a = MULTIPLY(stop.a, color.a);
+}
+
+
+// A repeated class shares one rule node. Its last color declaration decides the order.
+static const SvgNode* _classColor(const SvgNode* current, const SvgNode* rule)
+{
+    if (!rule || !(rule->style->flags & SvgStyleFlags::Color)) return current;
+    if (!current) return rule;
+    auto important = rule->style->flagsImportance & SvgStyleFlags::Color;
+    if (important != (current->style->flagsImportance & SvgStyleFlags::Color)) return important ? rule : current;
+    if (current->type != rule->type) return rule->type == SvgNodeType::CssStyle ? current : rule;
+    return rule->colorOrder > current->colorOrder ? rule : current;
+}
+
+
+static RGBA _gradientColor(const SvgGradientColor& color, const SvgNode* css, RGBA parent, SvgNodeType type = SvgNodeType::Unknown)
+{
+    if (color.cssClass && css && !color.important) {
+        const SvgNode* rule = nullptr;
+        char* next = nullptr;
+        for (auto name = strtok_r(color.cssClass, " \t\r\n", &next); name; name = strtok_r(nullptr, " \t\r\n", &next)) {
+            rule = _classColor(rule, cssFindStyleNode(css, name));
+            if (type != SvgNodeType::Unknown) rule = _classColor(rule, cssFindStyleNode(css, name, type));
+        }
+        if (rule && (!color.inlineStyle || (rule->style->flagsImportance & SvgStyleFlags::Color))) {
+            return (rule->style->inherit & SvgStyleFlags::Color) ? parent : rule->style->color;
+        }
+    }
+    return color.specified ? color.value : parent;
+}
+
+
+// A stylesheet may follow the gradient. Only currentColor stops need this pass.
+static void _resolveStopColors(SvgParserContext& ctx)
+{
+    RGBA gradient = {};
+    uint32_t parent = 0;
+    for (auto& entry : ctx.colors) {
+        if (entry.gradient) {
+            _setStopColor(entry.gradient->stops[entry.index], _gradientColor(entry.color, ctx.cssStyle, gradient));
+        } else {
+            RGBA value = {0, 0, 0, 255};
+            while (parent < entry.index) {
+                auto node = ctx.colorParents[parent++];
+                auto style = node->style;
+                auto specified = style->curColorSet && !(style->inherit & SvgStyleFlags::Color);
+                if (style->cssClass && ctx.cssStyle) {
+                    auto names = duplicate(style->cssClass);
+                    value = _gradientColor({names, style->color, specified, style->inlineColor, style->importantColor}, ctx.cssStyle, value, node->type);
+                    tvg::free(names);
+                } else if (specified) value = style->color;
+            }
+            gradient = _gradientColor(entry.color, ctx.cssStyle, value);
+        }
+    }
+}
+
+
+static bool _gradientProperty(void* data, const char* key, const char* value, bool style)
+{
+    auto ctx = static_cast<SvgParserContext*>(data);
+    auto parser = ctx->parser;
+    auto flag = SvgStopStyleFlags::Color;
+    if (!ctx->gradientStack.empty() && STR_AS(key, "stop-color")) flag = SvgStopStyleFlags::StopColor;
+    else if (!ctx->gradientStack.empty() && STR_AS(key, "stop-opacity")) flag = SvgStopStyleFlags::StopOpacity;
+    else if (!STR_AS(key, "color")) return false;
+
+    if (!style && (parser->flags & flag)) return true;
+    auto important = style ? _importantValue(value) : nullptr;
+    if (!important && (parser->important & flag)) return true;
+    if (important) value = important;
+
+    auto valid = true;
+    if (flag == SvgStopStyleFlags::StopOpacity) parser->gradStop.a = _toOpacity(value);
+    else {
+        auto current = !strcasecmp(value, "currentColor");
+        auto inherit = current || _resetPaint(value) || (flag == SvgStopStyleFlags::Color && !strcasecmp(value, "inherit"));
+        RGBA color = {0, 0, 0, 255};
+        valid = inherit || !strcasecmp(value, "initial") || svgParseColor(value, color.r, color.g, color.b, &color.a);
+        if (valid && flag == SvgStopStyleFlags::Color) {
+            parser->color = {parser->color.cssClass, color, !inherit, style, important != nullptr};
+        } else if (valid) {
+            parser->currentColor = current;
+            parser->stopColor = color;
+        }
+    }
+    if (valid) {
+        parser->flags = parser->flags | flag;
+        if (important) parser->important = parser->important | flag;
+    }
+    tvg::free(important);
+    return valid;
+}
+
+static bool _attrParseGradientStyle(void* data, const char* key, const char* value)
+{
+    auto ctx = static_cast<SvgParserContext*>(data);
+    if (STR_AS(key, "class")) _copyId(&ctx->parser->color.cssClass, value);
+    else if (STR_AS(key, "style")) {
+        return _inlineStyle(value, [](void* data, const char* key, const char* value) {
+            return _gradientProperty(data, key, value, true);
+        }, data);
+    } else if (!ctx->gradientStack.empty() && STR_AS(key, "offset")) ctx->parser->gradStop.offset = _toOffset(value);
+    else return _gradientProperty(data, key, value, false);
+    return true;
+}
+
+
 static bool _attrParseRadialGradientNode(void* data, const char* key, const char* value)
 {
     auto ctx = (SvgParserContext*)data;
@@ -2143,9 +2319,8 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
-    } else if (STR_AS(key, "color")) {
-        RGBA c = {0, 0, 0, 255};
-        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
+    } else if (STR_AS(key, "class") || STR_AS(key, "style") || STR_AS(key, "color")) {
+        return _attrParseGradientStyle(data, key, value);
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2161,19 +2336,9 @@ static bool _attrParseRadialGradientNode(void* data, const char* key, const char
     return true;
 }
 
-static RGBA _findLatestColor(const SvgParserContext* ctx)
-{
-    for (auto i = ctx->stack.count; i > 0; --i) {
-        auto style = ctx->stack[i - 1]->style;
-        if (style->curColorSet) return style->color;
-    }
-    return {0, 0, 0, 255};
-}
-
 static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char* buf, unsigned bufLength)
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
-    grad->color = _findLatestColor(ctx);
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2203,46 +2368,6 @@ static SvgStyleGradient* _createRadialGradient(SvgParserContext* ctx, const char
     return ctx->parser->styleGrad;
 }
 
-
-static bool _attrParseStopsStyle(void* data, const char* key, const char* value)
-{
-    auto ctx = static_cast<SvgParserContext*>(data);
-    auto parser = ctx->parser;
-    auto& stop = parser->gradStop;
-
-    if (STR_AS(key, "stop-opacity")) {
-        stop.a = _toOpacity(value);
-        parser->flags = parser->flags | SvgStopStyleFlags::StopOpacity;
-    } else if (STR_AS(key, "stop-color")) {
-        auto color = ctx->gradientStack.last()->color;
-        if (strcasecmp(value, "currentColor")) {
-            color.a = 255;
-            if (!svgParseColor(value, color.r, color.g, color.b, &color.a)) return false;
-        }
-        stop.r = color.r;
-        stop.g = color.g;
-        stop.b = color.b;
-        parser->stopAlpha = color.a;
-        parser->flags = parser->flags | SvgStopStyleFlags::StopColor;
-    } else return false;
-    return true;
-}
-
-
-static bool _attrParseStops(void* data, const char* key, const char* value)
-{
-    auto parser = static_cast<SvgParserContext*>(data)->parser;
-    if (STR_AS(key, "offset")) {
-        parser->gradStop.offset = _toOffset(value);
-    } else if (STR_AS(key, "style")) {
-        xmlParseW3CAttribute(value, strlen(value), _attrParseStopsStyle, data);
-    } else {
-        if (STR_AS(key, "stop-opacity") && (parser->flags & SvgStopStyleFlags::StopOpacity)) return true;
-        if (STR_AS(key, "stop-color") && (parser->flags & SvgStopStyleFlags::StopColor)) return true;
-        return _attrParseStopsStyle(data, key, value);
-    }
-    return true;
-}
 
 static void _handleLinearX1Attr(SvgParserContext* ctx, SvgLinearGradient* linear, const char* value)
 {
@@ -2394,9 +2519,8 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
     } else if (STR_AS(key, "spreadMethod")) {
         grad->spread = _parseSpreadValue(value);
         grad->flags = (grad->flags | SvgGradientFlags::SpreadMethod);
-    } else if (STR_AS(key, "color")) {
-        RGBA c = {0, 0, 0, 255};
-        if (svgParseColor(value, c.r, c.g, c.b, &c.a)) grad->color = c;
+    } else if (STR_AS(key, "class") || STR_AS(key, "style") || STR_AS(key, "color")) {
+        return _attrParseGradientStyle(data, key, value);
     } else if (STR_AS(key, "href") || STR_AS(key, "xlink:href")) {
         if (value) tvg::free(grad->ref);
         grad->ref = _idFromHref(value);
@@ -2415,7 +2539,6 @@ static bool _attrParseLinearGradientNode(void* data, const char* key, const char
 static SvgStyleGradient* _createLinearGradient(SvgParserContext* ctx, const char* buf, unsigned bufLength)
 {
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
-    grad->color = _findLatestColor(ctx);
     ctx->parser->styleGrad = grad;
 
     grad->flags = SvgGradientFlags::None;
@@ -2470,13 +2593,6 @@ static GradientFactoryMethod _findGradientFactory(const char* name)
 }
 
 
-static void _cloneGradStops(Array<Fill::ColorStop>& dst, const Array<Fill::ColorStop>& src)
-{
-    for (auto& p : src) {
-        dst.push(p);
-    }
-}
-
 static void _inheritGradient(SvgParserContext* ctx, SvgStyleGradient* to, SvgStyleGradient* from)
 {
     if (!to || !from) return;
@@ -2530,7 +2646,7 @@ static void _inheritGradient(SvgParserContext* ctx, SvgStyleGradient* to, SvgSty
         }
     }
 
-    if (to->stops.empty()) _cloneGradStops(to->stops, from->stops);
+    if (to->stops.empty()) to->stops = from->stops;
 }
 
 
@@ -2540,8 +2656,6 @@ static SvgStyleGradient* _cloneGradient(SvgStyleGradient* from)
 
     auto grad = tvg::calloc<SvgStyleGradient>(1, sizeof(SvgStyleGradient));
     grad->type = from->type;
-    _copyId(&grad->id, from->id);
-    _copyId(&grad->ref, from->ref);
     grad->spread = from->spread;
     grad->userSpace = from->userSpace;
     grad->flags = from->flags;
@@ -2554,7 +2668,7 @@ static SvgStyleGradient* _cloneGradient(SvgStyleGradient* from)
     if (grad->type == SvgGradientType::Linear) grad->linear = from->linear;
     else if (grad->type == SvgGradientType::Radial) grad->radial = from->radial;
 
-    _cloneGradStops(grad->stops, from->stops);
+    grad->stops = from->stops;
 
     return grad;
 }
@@ -2562,6 +2676,12 @@ static SvgStyleGradient* _cloneGradient(SvgStyleGradient* from)
 
 static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* parent)
 {
+    if (!parent && child->inherit != SvgStyleFlags::None) {
+        // Explicit inheritance on the root resolves to the initial value.
+        SvgStyleProperty initial{};
+        _defaultStyle(&initial);
+        return _styleInherit(child, &initial);
+    }
     auto parentWeight = parent ? parent->fontWeight : SvgFontWeight::Normal;
     if (!(child->flags & SvgStyleFlags::FontWeight) || child->fontWeight == SvgFontWeight::Inherit) child->fontWeight = parentWeight;
     else if (child->fontWeight == SvgFontWeight::Bolder) child->fontWeight = parentWeight <= SvgFontWeight::Weight300 ? SvgFontWeight::Normal : parentWeight <= SvgFontWeight::Weight500 ? SvgFontWeight::Bold
@@ -2570,6 +2690,27 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
                                                                                                                                                                                         : SvgFontWeight::Bold;
 
     if (!parent) return;
+
+    if (child->inherit != SvgStyleFlags::None) {
+        auto inherit = child->inherit;
+        child->flags = SvgStyleFlags(int(child->flags) & ~int(inherit));
+        if (inherit & SvgStyleFlags::Color) child->curColorSet = false;
+        if (inherit & SvgStyleFlags::Opacity) child->opacity = parent->opacity;
+        auto clear = [inherit](SvgStyleFlags property, auto& flags, auto bit) {
+            if (inherit & property) flags = decltype(bit)(int(flags) & ~int(bit));
+        };
+        clear(SvgStyleFlags::Fill, child->fill.flags, SvgFillFlags::Paint);
+        clear(SvgStyleFlags::FillOpacity, child->fill.flags, SvgFillFlags::Opacity);
+        clear(SvgStyleFlags::FillRule, child->fill.flags, SvgFillFlags::FillRule);
+        clear(SvgStyleFlags::Stroke, child->stroke.flags, SvgStrokeFlags::Paint);
+        clear(SvgStyleFlags::StrokeOpacity, child->stroke.flags, SvgStrokeFlags::Opacity);
+        clear(SvgStyleFlags::StrokeWidth, child->stroke.flags, SvgStrokeFlags::Width);
+        clear(SvgStyleFlags::StrokeDashArray, child->stroke.flags, SvgStrokeFlags::Dash);
+        clear(SvgStyleFlags::StrokeDashOffset, child->stroke.flags, SvgStrokeFlags::DashOffset);
+        clear(SvgStyleFlags::StrokeLineCap, child->stroke.flags, SvgStrokeFlags::Cap);
+        clear(SvgStyleFlags::StrokeLineJoin, child->stroke.flags, SvgStrokeFlags::Join);
+        clear(SvgStyleFlags::StrokeMiterlimit, child->stroke.flags, SvgStrokeFlags::Miterlimit);
+    }
 
     //Inherit the property of parent if not present in child.
     if (!child->curColorSet) {
@@ -2583,7 +2724,7 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->fill.paint.color = parent->fill.paint.color;
         child->fill.paint.none = parent->fill.paint.none;
         child->fill.paint.curColor = parent->fill.paint.curColor;
-        if (parent->fill.paint.url) _copyId(&child->fill.paint.url, parent->fill.paint.url);
+        if (parent->fill.paint.url || child->fill.paint.url) _copyId(&child->fill.paint.url, parent->fill.paint.url);
     }
     if (!(child->fill.flags & SvgFillFlags::Opacity)) child->fill.opacity = parent->fill.opacity;
     if (!(child->fill.flags & SvgFillFlags::FillRule)) child->fill.fillRule = parent->fill.fillRule;
@@ -2593,18 +2734,12 @@ static void _styleInherit(SvgStyleProperty* child, const SvgStyleProperty* paren
         child->stroke.paint.color = parent->stroke.paint.color;
         child->stroke.paint.none = parent->stroke.paint.none;
         child->stroke.paint.curColor = parent->stroke.paint.curColor;
-        if (parent->stroke.paint.url) _copyId(&child->stroke.paint.url, parent->stroke.paint.url);
+        if (parent->stroke.paint.url || child->stroke.paint.url) _copyId(&child->stroke.paint.url, parent->stroke.paint.url);
     }
     if (!(child->stroke.flags & SvgStrokeFlags::Opacity)) child->stroke.opacity = parent->stroke.opacity;
     if (!(child->stroke.flags & SvgStrokeFlags::Width)) child->stroke.width = parent->stroke.width;
     if (!(child->stroke.flags & SvgStrokeFlags::Dash)) {
-        if (parent->stroke.dash.array.count > 0) {
-            child->stroke.dash.array.clear();
-            child->stroke.dash.array.reserve(parent->stroke.dash.array.count);
-            for (auto& p : parent->stroke.dash.array) {
-                child->stroke.dash.array.push(p);
-            }
-        }
+        child->stroke.dash.array = parent->stroke.dash.array;
     }
     if (!(child->stroke.flags & SvgStrokeFlags::DashOffset)) child->stroke.dash.offset = parent->stroke.dash.offset;
     if (!(child->stroke.flags & SvgStrokeFlags::Cap)) child->stroke.cap = parent->stroke.cap;
@@ -2691,6 +2826,7 @@ static void _copyAttr(SvgNode* to, const SvgNode* from)
     }
     //Copy style attribute
     _styleCopy(to->style, from->style);
+    to->style->inherit = from->style->inherit;
     to->style->flags = (to->style->flags | from->style->flags);
     svgUtilReplace(&to->style->clipPath.url, from->style->clipPath.url);
     svgUtilReplace(&to->style->mask.url, from->style->mask.url);
@@ -2961,12 +3097,27 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
             if (!empty) ctx->gradientStack.push(nullptr);
             return;
         }
-        ctx->parser->gradStop = {0.0f, 0, 0, 0, 255};
-        ctx->parser->stopAlpha = 255;
-        ctx->parser->flags = SvgStopStyleFlags::StopDefault;
-        xmlParseAttributes(attrs, attrsLength, _attrParseStops, ctx);
-        ctx->parser->gradStop.a = MULTIPLY(ctx->parser->gradStop.a, ctx->parser->stopAlpha);
-        ctx->gradientStack.last()->stops.push(ctx->parser->gradStop);
+        auto parser = ctx->parser;
+        auto& stop = parser->gradStop;
+        stop = {0.0f, 0, 0, 0, 255};
+        parser->currentColor = false;
+        parser->stopColor = {0, 0, 0, 255};
+        parser->color = {};
+        parser->flags = parser->important = SvgStopStyleFlags::StopDefault;
+        xmlParseAttributes(attrs, attrsLength, _attrParseGradientStyle, ctx);
+        auto gradient = ctx->gradientStack.last();
+        if (parser->currentColor) {
+            if (ctx->colors.empty() || ctx->colors.last().gradient != gradient) {
+                for (auto node : ctx->stack) ctx->colorParents.push(node);
+                ctx->colors.push({nullptr, ctx->colorParents.count, ctx->gradientColor});
+                ctx->gradientColor.cssClass = nullptr;
+            }
+            ctx->colors.push({gradient, gradient->stops.count, parser->color});
+        } else {
+            _setStopColor(stop, parser->stopColor);
+            tvg::free(parser->color.cssClass);
+        }
+        gradient->stops.push(stop);
         if (!empty) ctx->gradientStack.push(nullptr);
         return;
     }
@@ -3000,6 +3151,8 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
                 ctx->openedTag = OpenedTagType::Style;
             } else {
                 node = method(ctx, parent, attrs, attrsLength, xmlParseAttributes);
+                // The loader shares one defs container. Keep each styled block's color in its own scope.
+                if (node && node->type == SvgNodeType::Defs && attrsLength) node = _createGNode(ctx, node, attrs, attrsLength, xmlParseAttributes);
             }
         }
 
@@ -3022,8 +3175,12 @@ static void _svgLoaderParserXmlOpen(SvgParserContext* ctx, const char* content, 
             ctx->currentGraphicsNode = node;
         }
     } else if ((gradientMethod = _findGradientFactory(tagName))) {
-        SvgStyleGradient* gradient;
-        gradient = gradientMethod(ctx, attrs, attrsLength);
+        auto parser = ctx->parser;
+        parser->flags = parser->important = SvgStopStyleFlags::StopDefault;
+        parser->color = {};
+        auto gradient = gradientMethod(ctx, attrs, attrsLength);
+        tvg::free(ctx->gradientColor.cssClass);
+        ctx->gradientColor = parser->color;
         //Gradients do not allow nested declarations, so only the earliest declared Gradient is valid.
         if (ctx->gradientStack.count == 0) {
             //FIXME: The current parsing structure does not distinguish end tags.
@@ -3357,48 +3514,46 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
 
 static void _updateGradient(SvgParserContext* ctx, SvgNode* node, Array<SvgStyleGradient*>* gradients)
 {
-    auto duplicate = [&](SvgParserContext* ctx, Array<SvgStyleGradient*>* gradients, const char* id) -> SvgStyleGradient* {
+    // Adjacent shapes often share a paint server. Resolve its href chain once.
+    const char* lastId = nullptr;
+    SvgStyleGradient* last = nullptr;
+    auto resolve = [&](SvgPaint& paint) {
+        auto id = paint.url;
+        if (!id) return;
         SvgStyleGradient* result = nullptr;
-        for (auto depth = 0; id && depth < 64; ++depth) {
-            auto ref = id;
-            id = nullptr;
-            for (auto p : *gradients) {
-                if (!p->id || !STR_AS(p->id, ref)) continue;
-                if (result) _inheritGradient(ctx, result, p);
-                else result = _cloneGradient(p);
-                id = p->ref;
-                break;
+        if (lastId && STR_AS(lastId, id)) result = _cloneGradient(last);
+        else {
+            for (auto depth = 0; id && depth < 64; ++depth) {
+                auto ref = id;
+                id = nullptr;
+                for (auto p : *gradients) {
+                    if (!p->id || !STR_AS(p->id, ref)) continue;
+                    if (result) _inheritGradient(ctx, result, p);
+                    else result = _cloneGradient(p);
+                    id = p->ref;
+                    break;
+                }
             }
+            if (!result) return;
+            lastId = paint.url;
+            last = result;
         }
-        return result;
+        if (paint.gradient) {
+            paint.gradient->clear();
+            tvg::free(paint.gradient);
+        }
+        paint.gradient = result;
     };
 
-    if (node->child.count > 0) {
-        for (auto& p : node->child) {
-            _updateGradient(ctx, p, gradients);
+    auto visit = [&](auto& self, SvgNode* n) -> void {
+        if (n->child.empty()) {
+            resolve(n->style->fill.paint);
+            resolve(n->style->stroke.paint);
+        } else {
+            for (auto child : n->child) self(self, child);
         }
-    } else {
-        if (node->style->fill.paint.url) {
-            auto newGrad = duplicate(ctx, gradients, node->style->fill.paint.url);
-            if (newGrad) {
-                if (node->style->fill.paint.gradient) {
-                    node->style->fill.paint.gradient->clear();
-                    tvg::free(node->style->fill.paint.gradient);
-                }
-                node->style->fill.paint.gradient = newGrad;
-            }
-        }
-        if (node->style->stroke.paint.url) {
-            auto newGrad = duplicate(ctx, gradients, node->style->stroke.paint.url);
-            if (newGrad) {
-                if (node->style->stroke.paint.gradient) {
-                    node->style->stroke.paint.gradient->clear();
-                    tvg::free(node->style->stroke.paint.gradient);
-                }
-                node->style->stroke.paint.gradient = newGrad;
-            }
-        }
-    }
+    };
+    visit(visit, node);
 }
 
 static void _updatePattern(SvgNode* node, SvgNode* root, SvgNode* defs)
@@ -3525,6 +3680,7 @@ void SvgLoader::run(unsigned tid)
 
                 if (ctx.nodesToStyle.count > 0) _cssApplyStyleToPostponeds(ctx.nodesToStyle, ctx.cssStyle);
                 if (ctx.cssStyle) cssUpdateStyle(ctx.doc, ctx.cssStyle);
+                _resolveStopColors(ctx);
 
                 if (!ctx.cloneNodes.empty()) _clonePostponedNodes(&ctx.cloneNodes, ctx.doc, ctx.cloneCnt);
 
@@ -3573,6 +3729,12 @@ void SvgParserContext::clear(bool all)
 {
     tvg::free(parser);
     parser = nullptr;
+
+    tvg::free(gradientColor.cssClass);
+    gradientColor.cssClass = nullptr;
+    for (auto& entry : colors) tvg::free(entry.color.cssClass);
+    colors.reset();
+    colorParents.reset();
 
     for (auto& p : gradients) {
         p->clear();
