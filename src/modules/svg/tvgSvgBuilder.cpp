@@ -265,6 +265,12 @@ static void _resolvePercentage(void* geometry, const bool* isPercentage, int cou
     }
 }
 
+static Box _userSpaceBox(Box box, const bool* isPercentage, const Box& vBox)
+{
+    _resolvePercentage(&box, isPercentage, 4, vBox);
+    return box;
+}
+
 static Matrix _useTransform(const SvgNode* node, const Box& vBox)
 {
     auto use = node->node.use;
@@ -412,7 +418,7 @@ static Scene* _applyMask(SvgParserContext& ctx, Paint* content, Scene* target, c
         auto transform = _nodeTransform(node, vBox);
         mask->transform(maskData.maskContentUserSpace ? transform : _compositionTransform(content, node, maskNode, SvgNodeType::Mask, vBox));
 
-        auto box = maskData.userSpace ? maskData.box : _objectBoundingBox(maskData.box, _localBounds(content, node, vBox));
+        auto box = maskData.userSpace ? _userSpaceBox(maskData.box, maskData.isPercentage, vBox) : _objectBoundingBox(maskData.box, _localBounds(content, node, vBox));
         mask->clip(_rectClip(box, transform));
 
         if (wrap) {
@@ -474,7 +480,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
     auto& filter = filterNode->node.filter;
     auto scene = Scene::gen();
     auto bbox = _bounds(paint);
-    auto clipBox = filter.filterUserSpace ? filter.box : _objectBoundingBox(filter.box, bbox);
+    auto clipBox = filter.filterUserSpace ? _userSpaceBox(filter.box, filter.isPercentage, vBox) : _objectBoundingBox(filter.box, bbox);
     auto primitiveUserSpace = filter.primitiveUserSpace;
     auto sx = paint->transform().e11;
     auto sy = paint->transform().e22;
@@ -493,10 +499,7 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
                 auto gaussBox = gauss.box;
                 auto isPercent = gauss.isPercentage;
                 if (primitiveUserSpace) {
-                    if (isPercent[0]) gaussBox.x *= ctx.parser->global.w;
-                    if (isPercent[1]) gaussBox.y *= ctx.parser->global.h;
-                    if (isPercent[2]) gaussBox.w *= ctx.parser->global.w;
-                    if (isPercent[3]) gaussBox.h *= ctx.parser->global.h;
+                    _resolvePercentage(&gaussBox, isPercent, 4, vBox);
                 } else {
                     stdDevX *= bbox.w;
                     stdDevY *= bbox.h;
