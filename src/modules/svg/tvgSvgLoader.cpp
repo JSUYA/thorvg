@@ -128,6 +128,8 @@ static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthT
     char* end = nullptr;
     auto parsedValue = toFloat(str, &end);
 
+    if (end == str || !std::isfinite(parsedValue)) return fallback;
+    if (!*end && isdigit((unsigned char)end[-1])) return parsedValue;
     if (_isPercentage(end)) {
         if (type == SvgParserLengthType::Vertical) return (parsedValue / 100.0f) * parser->global.h;
         if (type == SvgParserLengthType::Horizontal) return (parsedValue / 100.0f) * parser->global.w;
@@ -136,7 +138,6 @@ static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthT
         if (max < parser->global.h) max = parser->global.h;
         return (parsedValue / 100.0f) * max;
     }
-    if (end == str || !std::isfinite(parsedValue)) return fallback;
     // toFloat() consumes em and the first letter of ex
     while (end > str && isalpha((unsigned char)end[-1]))
         --end;
@@ -144,6 +145,7 @@ static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthT
     auto len = 0;
     while (isalpha((unsigned char)unit[len]))
         ++len;
+    if (std::isnan(fallback) && unit[len]) return fallback;
     if (len == 0) return parsedValue;
     if (len == 2 && !strncasecmp(unit, "vw", 2)) return parsedValue * parser->global.w * 0.01f;
     if (len == 2 && !strncasecmp(unit, "vh", 2)) return parsedValue * parser->global.h * 0.01f;
@@ -153,7 +155,7 @@ static float _toFloat(const SvgParser* parser, const char* str, SvgParserLengthT
             root = root->parent;
         return parsedValue * _findEmBaseFontSize(root);
     }
-    return parsedValue * svgUnitScale(unit, _findEmBaseFontSize(parser->node), fallback, unit + len);
+    return double(parsedValue) * svgUnitScale(unit, _findEmBaseFontSize(parser->node), fallback, unit + len);
 }
 
 static float _toFontSize(const SvgParser* parser, const char* str)
@@ -164,7 +166,7 @@ static float _toFontSize(const SvgParser* parser, const char* str)
 
     auto base = _findEmBaseFontSize(parser && parser->node ? parser->node->parent : nullptr);
     if (_isPercentage(end)) return (parsedValue / 100.0f) * base;
-    return parsedValue * svgUnitScale(str, base);
+    return double(parsedValue) * svgUnitScale(str, base);
 }
 
 static float _gradientToFloat(const SvgParser* parser, const char* str, bool& isPercentage)
@@ -177,7 +179,7 @@ static float _gradientToFloat(const SvgParser* parser, const char* str, bool& is
         return parsedValue / 100.0f;
     }
     isPercentage = false;
-    return parsedValue * svgUnitScale(str, _findEmBaseFontSize(parser ? parser->node : nullptr));
+    return double(parsedValue) * svgUnitScale(str, _findEmBaseFontSize(parser ? parser->node : nullptr));
 }
 
 
@@ -584,7 +586,7 @@ static bool _transformOrigin(const SvgParser* parser, const char* value, Point& 
         else if (strchr(str, '%')) {
             char* end;
             fraction = toFloat(str, &end) * 0.01f;
-            if (end == str || *end != '%' || end[1]) return NAN;
+            if (end == str || !isdigit((unsigned char)end[-1]) || *end != '%' || end[1]) return NAN;
         } else return _toFloat(parser, str, type, NAN);
         return size * fraction;
     };
@@ -594,12 +596,21 @@ static bool _transformOrigin(const SvgParser* parser, const char* value, Point& 
     char* save = nullptr;
     const char* x = strtok_r(copy, " \t\r\n", &save);
     const char* y = strtok_r(nullptr, " \t\r\n", &save);
-    if (x) {
+    auto z = strtok_r(nullptr, " \t\r\n", &save);
+    auto valid = x != nullptr;
+    if (z) {
+        valid = !strchr(z, '%') && std::isfinite(_toFloat(parser, z, SvgParserLengthType::Horizontal, NAN));
+        if (strtok_r(nullptr, " \t\r\n", &save)) valid = false;
+    }
+    if (valid) {
         if (!y) y = "center";
-        if (!strcasecmp(x, "top") || !strcasecmp(x, "bottom") || !strcasecmp(y, "left") || !strcasecmp(y, "right")) std::swap(x, y);
+        if (!strcasecmp(x, "top") || !strcasecmp(x, "bottom") || !strcasecmp(y, "left") || !strcasecmp(y, "right")) {
+            valid = isalpha((unsigned char)*x) && isalpha((unsigned char)*y);
+            std::swap(x, y);
+        }
         point = {resolve(x, "right", parser->global.w, SvgParserLengthType::Horizontal, fractions.x), resolve(y, "bottom", parser->global.h, SvgParserLengthType::Vertical, fractions.y)};
     }
-    auto valid = x && std::isfinite(point.x) && std::isfinite(point.y);
+    valid = valid && std::isfinite(point.x) && std::isfinite(point.y);
     tvg::free(copy);
     if (!valid) return false;
     origin = point;
@@ -621,12 +632,14 @@ static void _handleTransformOriginAttr(SvgParserContext* ctx, SvgNode* node, con
 
 static void _handleTransformBoxAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    node->style->fillBox = !strcasecmp(value, "fill-box") || !strcasecmp(value, "content-box");
+    if (!strcasecmp(value, "fill-box") || !strcasecmp(value, "content-box")) node->style->transformBox = SvgTransformBox::Fill;
+    else if (!strcasecmp(value, "stroke-box") || !strcasecmp(value, "border-box")) node->style->transformBox = SvgTransformBox::Stroke;
+    else node->style->transformBox = SvgTransformBox::View;
 }
 
-static void _handleTransformAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
+static void _handleTransformAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
-    svgParseTransform(value, node->transform, &ctx->parser->global, _findEmBaseFontSize(node));
+    svgParseTransform(value, node->transform, &node->style->translation, _findEmBaseFontSize(node));
 }
 
 static void _handleClipPathAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -753,6 +766,15 @@ static bool _isFontRelativeUnit(const char* value)
     return !strncmp(p, "em", 2) || !strncmp(p, "ex", 2);
 }
 
+static void _handleFontSizeAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
+{
+    char* end;
+    auto size = toFloat(value, &end);
+    auto percentage = _isPercentage(end);
+    node->style->fontSizeRelative = percentage || _isFontRelativeUnit(value);
+    node->style->fontSize = percentage ? size * 0.01f : float(double(size) * svgUnitScale(value, 1.0f));
+}
+
 static void _handleLetterSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
 {
     node->style->flags |= SvgStyleFlags::LetterSpacing;
@@ -765,7 +787,7 @@ static void _handleLetterSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* 
     auto parsed = toFloat(value, &end);
     auto percentage = _isPercentage(end);
     node->style->letterSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->letterSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
+    node->style->letterSpacing = percentage ? parsed * 0.01f : float(double(parsed) * svgUnitScale(value, 1.0f));
 }
 
 static void _handleWordSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -780,7 +802,7 @@ static void _handleWordSpacingAttr(TVG_UNUSED SvgParserContext* ctx, SvgNode* no
     auto parsed = toFloat(value, &end);
     auto percentage = _isPercentage(end);
     node->style->wordSpacingRelative = percentage || _isFontRelativeUnit(value);
-    node->style->wordSpacing = parsed * (percentage ? 0.01f : svgUnitScale(value, 1.0f));
+    node->style->wordSpacing = percentage ? parsed * 0.01f : float(double(parsed) * svgUnitScale(value, 1.0f));
 }
 
 static void _handleCssClassAttr(SvgParserContext* ctx, SvgNode* node, const char* value)
@@ -835,6 +857,7 @@ static constexpr struct
     STYLE_DEF(text-anchor, TextAnchor, SvgStyleFlags::TextAnchor),
     STYLE_DEF(alignment-baseline, AlignmentBaseline, SvgStyleFlags::AlignmentBaseline),
     STYLE_DEF(dominant-baseline, DominantBaseline, SvgStyleFlags::DominantBaseline),
+    STYLE_DEF(font-size, FontSize, SvgStyleFlags::FontSize),
     STYLE_DEF(font-weight, FontWeight, SvgStyleFlags::FontWeight),
     STYLE_DEF(letter-spacing, LetterSpacing, SvgStyleFlags::LetterSpacing),
     STYLE_DEF(word-spacing, WordSpacing, SvgStyleFlags::WordSpacing)
@@ -866,6 +889,12 @@ static bool _parseStyleAttr(void* data, const char* key, const char* value, bool
     }
     if (!style && STR_AS(key, "transform")) {
         if (!node->transform || !(node->style->flags & SvgStyleFlags::Transform)) svgParseTransform(value, node->transform);
+        return true;
+    }
+    if (!style && STR_AS(key, "pathLength")) {
+        char* end;
+        auto length = toFloat(value, &end);
+        if (length > 0 && std::isfinite(length) && !isalpha((unsigned char)end[-1]) && !*svgUtilSkipWhiteSpace(end, nullptr)) node->style->stroke.dash.pathLength = length;
         return true;
     }
     if (!style && STR_AS(key, "xml:space")) {
@@ -2752,10 +2781,14 @@ static void _styleCopy(SvgStyleProperty* to, const SvgStyleProperty* from)
 
 static void _copyAttr(SvgNode* to, const SvgNode* from)
 {
+    to->style->stroke.dash.pathLength = from->style->stroke.dash.pathLength;
     to->style->origin = from->style->origin;
     to->style->originRatio = from->style->originRatio;
-    to->style->fillBox = from->style->fillBox;
+    to->style->transformBox = from->style->transformBox;
     to->style->hasOrigin = from->style->hasOrigin;
+    to->style->translation = from->style->translation;
+    to->style->fontSize = from->style->fontSize;
+    to->style->fontSizeRelative = from->style->fontSizeRelative;
 
     //Copy matrix attribute
     if (from->transform) {
@@ -3410,11 +3443,18 @@ static bool _svgLoaderParser(void* data, XMLType type, const char* content, unsi
 }
 
 
-static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
+static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle, const Box& view)
 {
-    if (node->style->hasOrigin) {
-        auto shape = node->type >= SvgNodeType::Circle && node->type <= SvgNodeType::Rect && node->type != SvgNodeType::Image;
-        if (!shape || !node->style->fillBox) _applyOrigin(node->type == SvgNodeType::Pattern ? node->node.pattern.transform : node->transform, node->style->origin);
+    auto base = parentStyle && parentStyle->fontSize ? parentStyle->fontSize : DEFAULT_FONT_SIZE;
+    if (node->style->fontSizeRelative) node->style->fontSize *= base;
+    else if (!node->style->fontSize && parentStyle) node->style->fontSize = parentStyle->fontSize;
+    if (node->transform) {
+        auto em = node->style->translation.em;
+        if (em.x || em.y) translate(node->transform, em * (node->style->fontSize ? node->style->fontSize : _findEmBaseFontSize(node)));
+    }
+    if (!node->localTransform()) {
+        if (node->transform) node->style->translation.apply(*node->transform, view);
+        if (node->style->hasOrigin) _applyOrigin(node->type == SvgNodeType::Pattern ? node->node.pattern.transform : node->transform, node->style->origin);
     }
     _styleInherit(node->style, parentStyle);
     if (node->style->letterSpacingRelative) {
@@ -3426,7 +3466,7 @@ static void _updateStyle(SvgNode* node, SvgStyleProperty* parentStyle)
         node->style->wordSpacingRelative = false;
     }
     for (auto& p : node->child) {
-        _updateStyle(p, node->style);
+        _updateStyle(p, node->style, view);
     }
 }
 
@@ -3615,8 +3655,8 @@ void SvgLoader::run(unsigned tid)
                 if (defs) _updateFilter(ctx.doc, defs);
                 if (defs) _updateFilter(defs, defs);
 
-                _updateStyle(ctx.doc, nullptr);
-                if (defs) _updateStyle(defs, nullptr);
+                _updateStyle(ctx.doc, nullptr, ctx.parser->global);
+                if (defs) _updateStyle(defs, nullptr, ctx.parser->global);
 
                 if (ctx.gradients.count > 0) _updateGradient(&ctx, ctx.doc, &ctx.gradients);
                 if (defs) _updateGradient(&ctx, ctx.doc, &defs->node.defs.gradients);

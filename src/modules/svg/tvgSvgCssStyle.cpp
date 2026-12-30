@@ -192,8 +192,13 @@ static void _copyStyle(SvgStyleProperty* to, const SvgStyleProperty* from, bool 
 
 void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite)
 {
+    if ((from->style->flags & SvgStyleFlags::FontSize) && _takesPrecedence(from->style, to->style, SvgStyleFlags::FontSize, overwrite)) {
+        to->style->fontSize = from->style->fontSize;
+        to->style->fontSizeRelative = from->style->fontSizeRelative;
+        _markCopied(to->style, from->style, SvgStyleFlags::FontSize);
+    }
     if ((from->style->flags & SvgStyleFlags::TransformBox) && _takesPrecedence(from->style, to->style, SvgStyleFlags::TransformBox, overwrite)) {
-        to->style->fillBox = from->style->fillBox;
+        to->style->transformBox = from->style->transformBox;
         _markCopied(to->style, from->style, SvgStyleFlags::TransformBox);
     }
     if (from->style->hasOrigin && _takesPrecedence(from->style, to->style, SvgStyleFlags::TransformOrigin, overwrite)) {
@@ -206,6 +211,7 @@ void cssCopyStyleAttr(SvgNode* to, const SvgNode* from, bool overwrite)
     if (from->transform && _takesPrecedence(from->style, to->style, SvgStyleFlags::Transform, overwrite)) {
         if (!to->transform) to->transform = tvg::malloc<Matrix>(sizeof(Matrix));
         *to->transform = *from->transform;
+        to->style->translation = from->style->translation;
         _markCopied(to->style, from->style, SvgStyleFlags::Transform);
     }
     //Copy style attribute

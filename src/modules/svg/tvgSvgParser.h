@@ -27,11 +27,11 @@
 
 const char* svgSkipWhiteSpaceAndComma(const char* content);
 bool svgParseNumber(const char** content, const char** end, float* number);
-float svgUnitScale(const char* str, float emBase, float fallback = 1.0f, const char* end = nullptr);
+double svgUnitScale(const char* str, float emBase, float fallback = 1.0f, const char* end = nullptr);
 bool svgParseDashArray(SvgParserContext* ctx, const char* str, SvgDash* dash, float emBase);
 char* svgParseUrlId(const char* url);
 bool svgParseColor(const char* str, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t* a, char** ref = nullptr);
-void svgParseTransform(const char* value, Matrix*& transform, const Box* view = nullptr, float emBase = 0.0f);
+void svgParseTransform(const char* value, Matrix*& transform, SvgTranslation* translation = nullptr, float emBase = 0.0f);
 void svgParseGaussianBlurStdDeviation(const char** content, float* x, float* y);
 const char* svgParseFontFamily(const char* p, char* dst);
 const char* svgParseImageDataUri(const char* href, char** decoded, size_t& size);

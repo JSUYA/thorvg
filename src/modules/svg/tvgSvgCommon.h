@@ -178,6 +178,7 @@ enum struct SvgStyleFlags
     LetterSpacing = 0x2000000,
     WordSpacing = 0x4000000,
     ImageRendering = 0x8000000,
+    FontSize = 0x40000000,
     TransformBox = 0x20000000,
     TransformOrigin = 0x10000000
 };
@@ -483,6 +484,7 @@ struct SvgDash
 {
     Array<float> array;
     float offset;
+    float pathLength;
 };
 
 struct SvgStyleGradient
@@ -566,6 +568,27 @@ enum class SvgFontWeight : int16_t
     Weight900 = 900
 };
 
+enum struct SvgTransformBox : uint8_t { View, Fill, Stroke };
+
+struct SvgTranslation
+{
+    // Percentage translations depend on the final reference box and preceding transforms.
+    Point x, y, em;
+
+    void apply(Matrix& m, const Box& box) const
+    {
+        // A decimal percentage and its pixel equivalent can round to adjacent floats.
+        auto add = [](float px, float relative) {
+            auto sum = px + relative;
+            return fabsf(sum) <= FLT_EPSILON * fabsf(relative) ? 0.0f : sum;
+        };
+        auto w = double(box.w) * 0.01;
+        auto h = double(box.h) * 0.01;
+        m.e13 = add(m.e13, float(double(x.x) * w + double(y.x) * h));
+        m.e23 = add(m.e23, float(double(x.y) * w + double(y.y) * h));
+    }
+};
+
 struct SvgStyleProperty
 {
     SvgStyleFill fill;
@@ -582,13 +605,17 @@ struct SvgStyleProperty
     SvgFontWeight fontWeight;
     float letterSpacing;
     float wordSpacing;
+    float fontSize;
+    SvgTranslation translation;
     Point origin, originRatio;
-    bool fillBox, hasOrigin;
+    SvgTransformBox transformBox;
+    bool hasOrigin;
     SvgStyleFlags flags;
     SvgStyleFlags flagsImportance; //indicates the importance of the flag - if set, higher priority is applied (https://drafts.csswg.org/css-cascade-4/#importance)
     bool curColorSet;
     bool paintOrder; //true if default (fill, stroke), false otherwise
     bool display;
+    bool fontSizeRelative;
     bool letterSpacingRelative;
     bool wordSpacingRelative;
     BlendMethod blendMode;
@@ -626,6 +653,13 @@ struct SvgNode
         SvgPatternNode pattern;
     } node;
     SvgXmlSpace xmlSpace = SvgXmlSpace::None;
+    bool localTransform() const
+    {
+        if (!transform || style->transformBox == SvgTransformBox::View) return false;
+        if (type == SvgNodeType::G || type == SvgNodeType::Use) return true;
+        return type >= SvgNodeType::Circle && type <= SvgNodeType::Rect;
+    }
+
     ~SvgNode();
 };
 

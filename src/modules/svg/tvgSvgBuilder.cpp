@@ -36,9 +36,9 @@
 /* Internal Class Implementation                                        */
 /************************************************************************/
 
-static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform);
+static bool _appendClipShape(SvgNode* node, Shape* shape, const SvgNode* use);
 static bool _applyClip(SvgParserContext& ctx, Paint* paint, Paint* content, const SvgNode* node, const SvgNode* clipNode, const Box& vBox, const string& svgPath, Paint** result);
-static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth);
+static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth, Array<Paint*>* tiles = nullptr);
 static Paint* _applyPatternProperty(SvgParserContext& ctx, Shape* vg, SvgNode* node, SvgNode* patternNode, const Box& vBox, const string& svgPath);
 
 static inline bool _isGroupType(SvgNodeType type)
@@ -248,8 +248,7 @@ static void _appendCircle(Shape* shape, float cx, float cy, float rx, float ry)
 
 static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, Paint** clipped)
 {
-    Matrix finalTransform;
-    const Matrix* transform = nullptr;
+    const SvgNode* use = nullptr;
 
     //The SVG standard allows only for 'use' nodes that point directly to a basic shape.
     if (node->type == SvgNodeType::Use) {
@@ -257,19 +256,11 @@ static bool _appendClipChild(SvgParserContext& ctx, SvgNode* node, Shape* shape,
             *clipped = nullptr;
             return false;
         }
-        auto child = *(node->child.data);
-        finalTransform = tvg::identity();
-        if (node->transform) finalTransform = *node->transform;
-        if (node->node.use.x != 0.0f || node->node.use.y != 0.0f) {
-            finalTransform *= {1, 0, node->node.use.x, 0, 1, node->node.use.y, 0, 0, 1};
-        }
-        if (child->transform) finalTransform *= *child->transform;
-
-        transform = tvg::identity((const Matrix*)(&finalTransform)) ? nullptr : &finalTransform;
-        node = child;
+        use = node;
+        node = node->child[0];
     }
 
-    if (!_appendClipShape(ctx, node, shape, vBox, svgPath, transform)) {
+    if (!_appendClipShape(node, shape, use)) {
         *clipped = nullptr;
         return false;
     }
@@ -528,13 +519,29 @@ static Paint* _applyFilter(SvgParserContext& ctx, Paint* paint, const SvgNode* n
     return scene;
 }
 
+static void _applyDash(const SvgDash& dash, Shape* vg)
+{
+    if (dash.array.empty()) return;
+    if (!(dash.pathLength > 0.0f)) {
+        vg->strokeDash(dash.array.data, dash.array.count, dash.offset);
+        return;
+    }
+
+    auto& path = to<ShapeImpl>(vg)->rs.path;
+    auto scale = tvg::length(path.cmds.data, path.cmds.count, path.pts.data, path.pts.count, true) / dash.pathLength;
+    Array<float> array(dash.array.count);
+    for (auto& p : dash.array)
+        array.push(p * scale);
+    vg->strokeDash(array.data, array.count, dash.offset * scale);
+}
+
 static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, const Box& viewport)
 {
     vg->strokeWidth(style->stroke.width);
     vg->strokeCap(style->stroke.cap);
     vg->strokeJoin(style->stroke.join);
     vg->strokeMiterlimit(style->stroke.miterlimit);
-    vg->strokeDash(style->stroke.dash.array.data, style->stroke.dash.array.count, style->stroke.dash.offset);
+    _applyDash(style->stroke.dash, vg);
 
     if (style->stroke.paint.none) {
         vg->strokeWidth(0.0f);
@@ -557,7 +564,7 @@ static void _applyStroke(SvgStyleProperty* style, Shape* vg, const Box& vBox, co
     }
 }
 
-static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, const Box& vBox, const string& svgPath, bool clip)
+static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, const Box& vBox, const string& svgPath, Array<Paint*>* tiles)
 {
     SvgStyleProperty* style = node->style;
 
@@ -582,10 +589,11 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
             vg->order(!style->paintOrder);
             _applyStroke(style, vg, vBox, ctx.parser->global);
             auto patternScene = Scene::gen();
+            if (tiles) tiles->push(patternPaint);
             patternScene->add(patternPaint);
             patternScene->add(vg);
             patternScene->opacity(style->opacity);
-            if (node->transform && !clip) patternScene->transform(*node->transform);
+            if (node->transform) patternScene->transform(*node->transform);
             auto p = _applyFilter(ctx, patternScene, node, vBox, svgPath);
             p = _applyComposition(ctx, p, node, vBox, svgPath);
             return _applyBlend(p, node);
@@ -612,7 +620,7 @@ static Paint* _applyProperty(SvgParserContext& ctx, SvgNode* node, Shape* vg, co
     _applyStroke(style, vg, vBox, ctx.parser->global);
 
     //apply transform after the local space shape bbox for gradient acquisition
-    if (node->transform && !clip) vg->transform(*node->transform);
+    if (node->transform) vg->transform(*node->transform);
 
     auto p = _applyFilter(ctx, vg, node, vBox, svgPath);
     p = _applyComposition(ctx, p, node, vBox, svgPath);
@@ -678,51 +686,186 @@ static bool _recognizeShape(SvgNode* node, Shape* shape)
     return true;
 }
 
-static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath)
+static void _strokeBounds(BBox& box, const RenderPath& path, const Matrix& m, float width, StrokeCap cap, StrokeJoin join, float limit)
+{
+    if (width <= 0.0f) return;
+    auto r = width * 0.5f;
+    Point pad = {r * hypotf(m.e11, m.e12), r * hypotf(m.e21, m.e22)};
+    // For round caps and joins, the stroke is the path swept by a disk.
+    if (join == StrokeJoin::Round && cap == StrokeCap::Round) {
+        box.min = box.min - pad;
+        box.max += pad;
+        return;
+    }
+    auto include = [&](Point p, Point extra = {}) {
+        p *= m;
+        box.min = tvg::min(box.min, p - extra);
+        box.max = tvg::max(box.max, p + extra);
+    };
+    auto normal = [r](Point d) {
+        tvg::normalize(d);
+        return Point{-d.y * r, d.x * r};
+    };
+    auto corner = [&](Point p, Point a, Point b) {
+        if (join == StrokeJoin::Round) include(p, pad);
+        else if (join == StrokeJoin::Miter) {
+            auto denom = r * r + tvg::dot(a, b);
+            if (denom <= 0 || 2 * r * r > denom * limit * limit) return;
+            auto tip = (a + b) * (r * r / denom);
+            include(tvg::cross(a, b) > 0 ? p - tip : p + tip);
+        }
+    };
+    auto endCap = [&](Point p, Point n) {
+        if (cap == StrokeCap::Round) include(p, pad);
+        else if (cap == StrokeCap::Square) {
+            p += Point{n.y, -n.x};
+            include(p + n);
+            include(p - n);
+        }
+    };
+
+    auto pt = path.pts.begin();
+    Point start{}, p{}, first{}, prev{};
+    for (auto cmd = path.cmds.begin(); cmd < path.cmds.end(); ++cmd) {
+        if (*cmd == PathCommand::MoveTo) {
+            start = p = *pt++;
+            continue;
+        }
+        auto close = *cmd == PathCommand::Close;
+        auto cubic = *cmd == PathCommand::CubicTo;
+        auto q = close ? start : pt[cubic ? 2 : 0];
+        auto a = normal(q - p);
+        auto b = a;
+        if (cubic) {
+            auto c1 = pt[0] == p ? pt[1] : pt[0];
+            auto c2 = pt[1] == q ? pt[0] : pt[1];
+            if (!(c1 == p)) a = normal(c1 - p);
+            if (!(c2 == q)) b = normal(q - c2);
+            // Interior extrema are normal to the corresponding box edge.
+            BBox curve;
+            curve.init();
+            auto u = p * m, v = q * m;
+            Bezier::bounds(curve, u, pt[0] * m, pt[1] * m, v);
+            if (curve.min.x < std::min(u.x, v.x)) box.min.x = std::min(box.min.x, curve.min.x - pad.x);
+            if (curve.min.y < std::min(u.y, v.y)) box.min.y = std::min(box.min.y, curve.min.y - pad.y);
+            if (curve.max.x > std::max(u.x, v.x)) box.max.x = std::max(box.max.x, curve.max.x + pad.x);
+            if (curve.max.y > std::max(u.y, v.y)) box.max.y = std::max(box.max.y, curve.max.y + pad.y);
+        }
+        if (!close) pt += cubic ? 3 : 1;
+        if (!close || !(p == q)) {
+            if (tvg::zero(first)) first = a;
+            else corner(p, prev, a);
+            include(p + a);
+            include(p - a);
+            include(q + b);
+            include(q - b);
+            prev = b;
+        }
+        p = q;
+        if (close || cmd + 1 == path.cmds.end() || cmd[1] == PathCommand::MoveTo) {
+            if (close) corner(start, prev, first);
+            else {
+                endCap(start, -first);
+                endCap(p, prev);
+            }
+            first = {};
+        }
+    }
+}
+
+static void _sceneBounds(Scene* scene, BBox& bounds, const Matrix& transform, bool stroke, const Array<Paint*>& tiles, uint32_t& index)
+{
+    for (auto paint : scene->paints()) {
+        if (paint->type() == Type::Scene) {
+            // Pattern tiles are paint, not geometry. The original shape follows the tiles.
+            if (index < tiles.count && paint == tiles[index]) {
+                ++index;
+                continue;
+            }
+            _sceneBounds(static_cast<Scene*>(paint), bounds, transform * paint->transform(), stroke, tiles, index);
+            continue;
+        }
+        BBox box;
+        if (paint->type() == Type::Shape) {
+            auto shape = static_cast<Shape*>(paint);
+            auto& path = to<ShapeImpl>(shape)->rs.path;
+            auto m = transform * shape->transform();
+            if (!path.bounds(&m, box)) continue;
+            if (stroke) _strokeBounds(box, path, m, shape->strokeWidth(), shape->strokeCap(), shape->strokeJoin(), shape->strokeMiterlimit());
+        } else {
+            float w, h;
+            if (paint->bounds(&box.min.x, &box.min.y, &w, &h) != Result::Success) continue;
+            box.max = {box.min.x + w, box.min.y + h};
+        }
+        bounds.min = tvg::min(bounds.min, box.min);
+        bounds.max = tvg::max(bounds.max, box.max);
+    }
+}
+
+static Matrix _boxTransform(const SvgNode* node, const Box& box)
+{
+    auto style = node->style;
+    auto matrix = *node->transform;
+    style->translation.apply(matrix, box);
+    if (matrix.e11 == 1 && matrix.e22 == 1 && matrix.e12 == 0 && matrix.e21 == 0) return matrix;
+    auto ratio = style->originRatio;
+    Point origin = {box.x + (ratio.x ? ratio.x * box.w : style->origin.x), box.y + (ratio.y ? ratio.y * box.h : style->origin.y)};
+    translate(&matrix, origin);
+    translateR(&matrix, -origin);
+    return matrix;
+}
+
+static Matrix _shapeTransform(const SvgNode* node, Shape* shape, const Matrix* child = nullptr)
+{
+    auto& path = to<ShapeImpl>(shape)->rs.path;
+    BBox bounds;
+    if (!path.bounds(child, bounds) || bounds.min.x > bounds.max.x) return *node->transform;
+    auto& stroke = node->style->stroke;
+    if (node->style->transformBox == SvgTransformBox::Stroke && !stroke.paint.none) {
+        _strokeBounds(bounds, path, child ? *child : tvg::identity(), stroke.width, stroke.cap, stroke.join, stroke.miterlimit);
+    }
+    return _boxTransform(node, {bounds.min.x, bounds.min.y, bounds.w(), bounds.h()});
+}
+
+static Paint* _shapeBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box& vBox, const string& svgPath, Array<Paint*>* tiles = nullptr)
 {
     auto shape = Shape::gen();
     if (!_recognizeShape(node, shape)) {
         Paint::rel(shape);
         return nullptr;
     }
-    // Resolve the reference box before adding the stroke, separately for each instance.
+    if (!node->localTransform()) return _applyProperty(ctx, node, shape, vBox, svgPath, tiles);
     auto transform = node->transform;
-    Matrix adjusted;
-    if (transform && node->style->fillBox && node->style->hasOrigin) {
-        auto box = _bounds(shape);
-        auto ratio = node->style->originRatio;
-        Point origin = {box.x + (ratio.x ? ratio.x * box.w : node->style->origin.x), box.y + (ratio.y ? ratio.y * box.h : node->style->origin.y)};
-        adjusted = *transform;
-        translate(&adjusted, origin);
-        translateR(&adjusted, -origin);
-        node->transform = &adjusted;
-    }
-    auto paint = _applyProperty(ctx, node, shape, vBox, svgPath, false);
+    auto adjusted = _shapeTransform(node, shape);
+    node->transform = tvg::identity(static_cast<const Matrix*>(&adjusted)) ? nullptr : &adjusted;
+    auto paint = _applyProperty(ctx, node, shape, vBox, svgPath, tiles);
     node->transform = transform;
     return paint;
 }
 
-static bool _appendClipShape(SvgParserContext& ctx, SvgNode* node, Shape* shape, const Box& vBox, const string& svgPath, const Matrix* transform)
+static bool _appendClipShape(SvgNode* node, Shape* shape, const SvgNode* use)
 {
-    uint32_t currentPtsCnt;
-    shape->path(nullptr, nullptr, nullptr, &currentPtsCnt);
-
     if (!_recognizeShape(node, shape)) return false;
 
-    //The 'transform' matrix has higher priority than the node->transform, since it already contains it
-    auto m = transform ? transform : (node->transform ? node->transform : nullptr);
-
-    if (m) {
-        const Point *pts;
-        uint32_t ptsCnt;
-        shape->path(nullptr, nullptr, &pts, &ptsCnt);
-        auto p = const_cast<Point*>(pts) + currentPtsCnt;
-        while (currentPtsCnt++ < ptsCnt) {
-            *p *= *m;
-            ++p;
-        }
+    auto m = node->transform;
+    Matrix adjusted;
+    if (node->localTransform()) {
+        adjusted = _shapeTransform(node, shape);
+        m = &adjusted;
+    }
+    if (use) {
+        Matrix transform;
+        if (use->localTransform()) {
+            transform = _shapeTransform(use, shape, m);
+            translateR(&transform, {use->node.use.x, use->node.use.y});
+        } else transform = _useTransform(use);
+        adjusted = m ? transform * *m : transform;
+        m = &adjusted;
     }
 
+    if (m) {
+        for (auto& p : to<ShapeImpl>(shape)->rs.path.pts) p *= *m;
+    }
     return true;
 }
 
@@ -777,12 +920,20 @@ static Paint* _imageBuildHelper(SvgParserContext& ctx, SvgNode* node, const Box&
     } else {
         m = tvg::identity();
     }
+    auto original = node->transform;
+    Matrix adjusted;
+    if (node->localTransform()) {
+        auto& image = node->node.image;
+        adjusted = _boxTransform(node, {image.x, image.y, image.w, image.h});
+        node->transform = &adjusted;
+    }
     if (node->transform) m = *node->transform * m;
     picture->transform(m);
     picture->filter(node->style->imageRendering);
 
     auto p = _applyFilter(ctx, picture, node, vBox, svgPath);
     p = _applyComposition(ctx, p, node, vBox, svgPath);
+    node->transform = original;
     return _applyBlend(p, node);
 }
 
@@ -877,45 +1028,32 @@ static Matrix _symbolTransform(const SvgNode* node, const Box& vBox)
         mViewBox = {1, 0, -symbol.vx, 0, 1, -symbol.vy, 0, 0, 1};
     }
 
-    // mSceneTransform = mUseTransform * mSymbolTransform * mViewBox
-    Matrix mSceneTransform = mViewBox;
-    if (node->node.use.symbol->transform) {
-        mSceneTransform = *node->node.use.symbol->transform * mViewBox;
-    }
-    return _useTransform(node) * mSceneTransform;
+    if (node->node.use.symbol->transform) return *node->node.use.symbol->transform * mViewBox;
+    return mViewBox;
 }
 
-static Scene* _useBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, int depth)
+static Scene* _clipSymbol(Scene* scene, const SvgNode* node, const Box& vBox)
 {
-    auto scene = _sceneBuildHelper(ctx, node, vBox, svgPath, false, depth + 1);
+    auto& symbol = node->node.use.symbol->node.symbol;
+    auto width = (symbol.hasWidth ? symbol.w : vBox.w);
+    if (node->node.use.isWidthSet) width = node->node.use.w;
+    auto height = (symbol.hasHeight ? symbol.h : vBox.h);
+    if (node->node.use.isHeightSet) height = node->node.use.h;
 
-    if (node->node.use.symbol) {
-        if (!node->node.use.symbol->node.symbol.overflowVisible) {
-            auto& symbol = node->node.use.symbol->node.symbol;
-            auto width = (symbol.hasWidth ? symbol.w : vBox.w);
-            if (node->node.use.isWidthSet) width = node->node.use.w;
-            auto height = (symbol.hasHeight ? symbol.h : vBox.h);
-            if (node->node.use.isHeightSet) height = node->node.use.h;
+    auto viewBoxClip = Shape::gen();
+    viewBoxClip->appendRect(0, 0, width, height);
 
-            auto viewBoxClip = Shape::gen();
-            viewBoxClip->appendRect(0, 0, width, height);
-
-            // mClipTransform = mUseTransform * mSymbolTransform
-            Matrix mClipTransform = _useTransform(node);
-            if (node->node.use.symbol->transform) {
-                mClipTransform = mClipTransform * *node->node.use.symbol->transform;
-            }
-            viewBoxClip->transform(mClipTransform);
-
-            auto clippingLayer = Scene::gen();
-            clippingLayer->clip(viewBoxClip);
-            clippingLayer->add(scene);
-            return clippingLayer;
-        }
-        return scene;
+    // mClipTransform = mUseTransform * mSymbolTransform
+    Matrix mClipTransform = _useTransform(node);
+    if (node->node.use.symbol->transform) {
+        mClipTransform = mClipTransform * *node->node.use.symbol->transform;
     }
+    viewBoxClip->transform(mClipTransform);
 
-    return scene;
+    auto clippingLayer = Scene::gen();
+    clippingLayer->clip(viewBoxClip);
+    clippingLayer->add(scene);
+    return clippingLayer;
 }
 
 static void _applyTextFill(SvgStyleProperty* style, Text* text, const SvgTextNode& textNode, const Box& vBox, const Box& viewport)
@@ -1198,7 +1336,7 @@ static Paint* _textBuildHelper(SvgParserContext& ctx, const SvgNode* node, const
     return _applyBlend(p, node);
 }
 
-static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth)
+static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, const Box& vBox, const string& svgPath, bool mask, int depth, Array<Paint*>* tiles)
 {
     /* Exception handling: Prevent invalid SVG data input.
        The size is the arbitrary value, we need an experimental size. */
@@ -1211,25 +1349,34 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
 
     auto scene = Scene::gen();
     // For a Symbol node, the viewBox transformation has to be applied first - see _symbolTransform()
+    auto local = node->localTransform();
+    auto symbol = node->type == SvgNodeType::Use ? node->node.use.symbol : nullptr;
     if (!mask && node->type != SvgNodeType::Symbol) {
-        if (node->type == SvgNodeType::Use) {
-            scene->transform(node->node.use.symbol ? _symbolTransform(node, vBox) : _useTransform(node));
-        } else if (node->transform) {
+        if (symbol) {
+            auto m = _symbolTransform(node, vBox);
+            scene->transform(local ? m : _useTransform(node) * m);
+        } else if (!local && node->type == SvgNodeType::Use) {
+            scene->transform(_useTransform(node));
+        } else if (!local && node->transform) {
             scene->transform(*node->transform);
         }
     }
-    if (!node->style->display || node->style->opacity == 0) return scene;
+    // Opacity does not remove geometry from an ancestor's fill box.
+    if (!node->style->display || (!tiles && node->style->opacity == 0)) return scene;
+    Array<Paint*> patterns;
+    if (local && !tiles) tiles = &patterns;
+    auto first = tiles ? tiles->count : 0u;
 
     for (auto child : node->child) {
+        if (tiles && !child->style->display) continue;
         Paint* paint = nullptr;
         if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) continue;
         if (_isGroupType(child->type)) {
-            if (child->type == SvgNodeType::Use) paint = _useBuildHelper(ctx, child, vBox, svgPath, depth + 1);
-            else if (!(child->type == SvgNodeType::Symbol && node->type != SvgNodeType::Use)) paint = _sceneBuildHelper(ctx, child, vBox, svgPath, false, depth + 1);
+            if (child->type != SvgNodeType::Symbol || node->type == SvgNodeType::Use) paint = _sceneBuildHelper(ctx, child, vBox, svgPath, false, depth + 1, tiles);
         } else {
             if (child->type == SvgNodeType::Image) paint = _imageBuildHelper(ctx, child, vBox, svgPath);
             else if (child->type == SvgNodeType::Text) paint = _textBuildHelper(ctx, child, vBox, svgPath);
-            else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, vBox, svgPath);
+            else if (child->type != SvgNodeType::Mask) paint = _shapeBuildHelper(ctx, child, vBox, svgPath, tiles);
         }
         if (paint) {
             // TODO: enable this only when accessible is enabled at thorvg v2 (for backward compat)
@@ -1242,14 +1389,25 @@ static Scene* _sceneBuildHelper(SvgParserContext& ctx, const SvgNode* node, cons
     }
     scene->opacity(node->style->opacity);
 
-    return (Scene*)_applyBlend(_applyComposition(ctx, _applyFilter(ctx, scene, node, vBox, svgPath), node, vBox, svgPath), node);
+    Matrix original;
+    if (local) {
+        original = *node->transform;
+        BBox bounds;
+        bounds.init();
+        _sceneBounds(scene, bounds, scene->transform(), node->style->transformBox == SvgTransformBox::Stroke, *tiles, first);
+        if (bounds.min.x <= bounds.max.x) *node->transform = _boxTransform(node, {bounds.min.x, bounds.min.y, bounds.w(), bounds.h()});
+        scene->transform(node->type == SvgNodeType::Use ? _useTransform(node) * scene->transform() : *node->transform);
+    }
+    auto result = _applyBlend(_applyComposition(ctx, _applyFilter(ctx, scene, node, vBox, svgPath), node, vBox, svgPath), node);
+    if (symbol && !symbol->node.symbol.overflowVisible) result = _clipSymbol(static_cast<Scene*>(result), node, vBox);
+    if (local) *node->transform = original;
+    return static_cast<Scene*>(result);
 }
 
 static Paint* _buildPatternChild(SvgParserContext& ctx, SvgNode* child, const Box& vBox, const string& svgPath)
 {
     if (child->type == SvgNodeType::ClipPath || child->type == SvgNodeType::Filter || child->type == SvgNodeType::Pattern) return nullptr;
     if (_isGroupType(child->type)) {
-        if (child->type == SvgNodeType::Use) return _useBuildHelper(ctx, child, vBox, svgPath, 0);
         if (child->type != SvgNodeType::Symbol) return _sceneBuildHelper(ctx, child, vBox, svgPath, false, 0);
         return nullptr;
     }
